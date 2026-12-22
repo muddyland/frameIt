@@ -11,9 +11,9 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::{Client, PASSWORD, Resp, TestServer};
-use frameit_proto::{Method, Welcome, agent_bearer};
+use frameit_proto::{Call, Method, Welcome, agent_bearer};
 use frameit_server::events::Event;
-use frameit_server::hub::HubOptions;
+use frameit_server::hub::{HubOptions, StreamEvent};
 use frameit_server::session::credential_hash;
 use frameit_server::time::now;
 use futures_util::{SinkExt, StreamExt};
@@ -74,6 +74,15 @@ struct Agent {
 impl Agent {
     /// The handshake alone. `Err` is the HTTP status that refused it.
     async fn dial(addr: SocketAddr, bearer: Option<&str>) -> Result<Agent, StatusCode> {
+        Self::dial_with(addr, bearer, &[]).await
+    }
+
+    /// The handshake with extra headers, as a proxy in front would add.
+    async fn dial_with(
+        addr: SocketAddr,
+        bearer: Option<&str>,
+        headers: &[(&'static str, &str)],
+    ) -> Result<Agent, StatusCode> {
         let mut req = format!("ws://{addr}/api/agents/ws")
             .into_client_request()
             .unwrap();
@@ -82,6 +91,9 @@ impl Agent {
                 header::AUTHORIZATION,
                 format!("Bearer {b}").parse().unwrap(),
             );
+        }
+        for (name, value) in headers {
+            req.headers_mut().insert(*name, value.parse().unwrap());
         }
         match tokio_tungstenite::connect_async(req).await {
             Ok((ws, _)) => Ok(Agent { ws }),
@@ -649,6 +661,43 @@ async fn hello_is_stored_and_answered_with_the_kiosk_url() {
     assert!((now() - row.5).abs() <= 5 && row.5 == row.6);
 }
 
+// Traefik names the WebSocket scheme on a handshake: `wss`, not `https`.
+#[tokio::test]
+async fn the_kiosk_url_is_https_behind_a_proxy_that_says_wss() {
+    let (rig, _first) = Rig::new().await;
+    let headers = [
+        ("x-forwarded-proto", "wss"),
+        ("x-forwarded-host", "frames.example"),
+    ];
+    let mut a = Agent::dial_with(rig.addr, Some(&rig.cred.bearer()), &headers)
+        .await
+        .unwrap();
+    a.hello(rig.cred.agent_id).await;
+    let w = a.recv().await;
+    let url = w["kiosk_url"].as_str().unwrap();
+    assert!(url.starts_with("https://frames.example/kiosk/"), "{url}");
+}
+
+// `disconnect` can't see a connection that hasn't said hello yet, so the
+// hello itself has to be checked against the stored credential.
+#[tokio::test]
+async fn a_credential_rotated_during_the_handshake_is_refused_at_hello() {
+    let (rig, mut live) = Rig::new().await;
+    let id = rig.cred.frame_id;
+    let mut late = Agent::dial(rig.addr, Some(&rig.cred.bearer()))
+        .await
+        .unwrap();
+    let token = new_token(&mut rig.api(), Some(id)).await;
+    let new = enroll(&rig.s, &token).await;
+    assert_eq!(live.closed().await, 4401);
+
+    late.hello(rig.cred.agent_id).await;
+    assert_eq!(late.closed().await, 4401);
+    assert!(!rig.s.state.hub.is_connected(id));
+    let mut agent = Agent::connect(rig.addr, &new).await;
+    rig.works(&mut agent).await;
+}
+
 #[tokio::test]
 async fn a_new_connection_replaces_the_old_one() {
     let (rig, mut old) = Rig::new().await;
@@ -943,6 +992,41 @@ async fn apt_output_is_streamed_line_by_line() {
     let r = call.await.unwrap();
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body, "Get:1 trixie\n[frameit] error: apt went away\n");
+}
+
+// Without the note, output cut short at the end would look complete.
+#[tokio::test]
+async fn lines_skipped_at_the_end_are_reported_before_the_exit_code() {
+    const SENT: usize = 1500;
+    let (rig, mut agent) = Rig::new().await;
+    // Straight from the hub: over HTTP, socket buffers would take up the slack.
+    let call = Call::parse("apt.update", Value::Null).unwrap();
+    let mut output = rig.s.state.hub.stream(rig.cred.frame_id, call).unwrap();
+    let req = agent.recv().await;
+    for i in 0..SENT {
+        agent.line(&req["id"], &format!("{i}\n")).await;
+    }
+    agent.respond(&req["id"], json!({"exit_code": 0})).await;
+    // Messages are handled in order, so once this answer is through, the
+    // final response is too, and nothing has been read yet.
+    rig.works(&mut agent).await;
+
+    let mut delivered = 0;
+    let note = loop {
+        match output.next().await {
+            StreamEvent::Line(l) if l == format!("{delivered}\n") => delivered += 1,
+            other => break other,
+        }
+    };
+    assert!(delivered > 0 && delivered < SENT, "{delivered} delivered");
+    let skipped = SENT - delivered;
+    assert_eq!(
+        note,
+        StreamEvent::Line(format!(
+            "[frameit] {skipped} lines skipped: the reader is too slow\n"
+        ))
+    );
+    assert_eq!(output.next().await, StreamEvent::End(Ok(0)));
 }
 
 #[tokio::test]

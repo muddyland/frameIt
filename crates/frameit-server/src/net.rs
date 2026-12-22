@@ -62,7 +62,9 @@ pub fn base_url(headers: &HeaderMap, config: &Config) -> Option<String> {
 fn base_url_with(headers: &HeaderMap, hops: usize, force_https: bool) -> Option<String> {
     let https = force_https
         || trusted_entry(headers, "x-forwarded-proto", hops)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https"));
+            // On a WebSocket handshake Traefik sends `wss` for what it calls
+            // `https` on any other request.
+            .is_some_and(|p| ["https", "wss"].iter().any(|s| p.eq_ignore_ascii_case(s)));
     let host = trusted_entry(headers, "x-forwarded-host", hops)
         .or_else(|| headers.get(header::HOST)?.to_str().ok())?;
     let scheme = if https { "https" } else { "http" };
@@ -191,6 +193,21 @@ mod tests {
             Some("http://127.0.0.1:5000")
         );
         assert_eq!(base_url_with(&hm(&[]), 1, false), None);
+        for (proto, scheme) in [
+            ("wss", "https"),
+            ("WSS", "https"),
+            ("HTTPS", "https"),
+            ("ws", "http"),
+            ("http", "http"),
+            ("wss, http", "http"),
+        ] {
+            let got = base_url_with(
+                &hm(&[("host", "a"), ("x-forwarded-proto", proto)]),
+                1,
+                false,
+            );
+            assert_eq!(got, Some(format!("{scheme}://a")), "{proto}");
+        }
     }
 
     #[test]
