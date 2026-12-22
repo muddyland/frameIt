@@ -1,16 +1,17 @@
 //! `apt.update` and `apt.upgrade`: one at a time, output streamed line by line.
+//!
+//! The agent never kills apt, so neither has a timeout: the slot is held until
+//! the process has exited, whatever the server, a `cancel` or a lost
+//! connection does. Releasing it any earlier would let a second apt run into
+//! the dpkg lock. The price is that a hung apt answers `busy` until a reboot.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use frameit_proto::{AptResult, ErrorBody};
 use tokio::sync::mpsc;
 
 use super::{Ctx, busy};
 use crate::exec::{APT_GET, Cmd};
-
-/// Just under the server's 2 h limit for streaming methods.
-const APT_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60 - 60);
 
 #[derive(Debug, Clone, Copy)]
 pub enum Op {
@@ -20,12 +21,25 @@ pub enum Op {
 
 pub fn cmd(op: Op) -> Cmd {
     match op {
-        Op::Update => Cmd::sudo(&[APT_GET, "update"], APT_TIMEOUT),
-        // sudo's env_reset drops DEBIAN_FRONTEND, but apt-get -y with no TTY
-        // and stdin on /dev/null doesn't prompt either way; the variable is
-        // set as the contract says for a sudoers file that keeps it.
-        Op::Upgrade => Cmd::sudo(&[APT_GET, "upgrade", "-y"], APT_TIMEOUT)
-            .env("DEBIAN_FRONTEND", "noninteractive"),
+        Op::Update => Cmd::sudo(&[APT_GET, "update"], None),
+        // Nobody is there to answer a prompt. DEBIAN_FRONTEND silences debconf
+        // (the installer's sudoers file keeps the variable for apt-get only).
+        // dpkg's own conffile question ignores it and fails on the empty
+        // stdin, leaving the package half configured; the two options answer
+        // it: dpkg's default action where there is one, else keep the Pi's file.
+        Op::Upgrade => Cmd::sudo(
+            &[
+                APT_GET,
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                "upgrade",
+                "-y",
+            ],
+            None,
+        )
+        .env("DEBIAN_FRONTEND", "noninteractive"),
     }
 }
 
@@ -67,6 +81,7 @@ mod tests {
     use crate::methods::testing::{argv, ctx};
     use frameit_proto::{Call, ErrorCode};
     use serde_json::json;
+    use tokio::sync::Notify;
 
     #[tokio::test]
     async fn update_streams_and_reports_the_exit_code() {
@@ -100,12 +115,47 @@ mod tests {
         let rec = log.take();
         assert_eq!(
             rec[0].argv,
-            argv(&["/usr/bin/sudo", "-n", "/usr/bin/apt-get", "upgrade", "-y"])
+            argv(&[
+                "/usr/bin/sudo",
+                "-n",
+                "/usr/bin/apt-get",
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                "upgrade",
+                "-y"
+            ])
         );
         assert_eq!(
             rec[0].env,
             vec![("DEBIAN_FRONTEND".to_owned(), "noninteractive".to_owned())]
         );
+    }
+
+    #[tokio::test]
+    async fn the_slot_is_held_until_apt_exits() {
+        for op in [Op::Update, Op::Upgrade] {
+            assert_eq!(cmd(op).timeout, None, "{op:?} must never be killed");
+        }
+        let finished = Arc::new(Notify::new());
+        let until = Arc::clone(&finished);
+        let (c, log, _dir) = ctx(move |_| FakeReply {
+            until: Some(Arc::clone(&until)),
+            ..FakeReply::default()
+        });
+        // Nobody reads the output: the server gave up on the request.
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        let ctx = Arc::clone(&c);
+        let task = tokio::spawn(async move { run(&ctx, Op::Upgrade, Some(tx)).await });
+        while log.take().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(c.try_apt().is_none(), "apt is still running");
+        finished.notify_one();
+        assert_eq!(task.await.unwrap().unwrap().exit_code, 0);
+        assert!(c.try_apt().is_some(), "apt has exited");
     }
 
     #[tokio::test]

@@ -29,7 +29,9 @@ pub struct Inner {
     /// Enroll attempts, apart from logins: failed enrolls must not lock an
     /// admin out.
     pub enroll_throttle: LoginThrottle,
-    pub hash_slots: Semaphore,
+    /// Arc so a request can hand its permit to a `spawn_blocking` task and
+    /// keep the slot for as long as the hash runs (see `auth.rs`).
+    pub hash_slots: Arc<Semaphore>,
     pub assets: Arc<dyn AssetSource>,
     pub events: EventBus,
     pub hub: AgentHub,
@@ -67,7 +69,7 @@ impl AppState {
             keys,
             throttle: LoginThrottle::default(),
             enroll_throttle: LoginThrottle::default(),
-            hash_slots: Semaphore::new(HASH_SLOTS),
+            hash_slots: Arc::new(Semaphore::new(HASH_SLOTS)),
             assets,
             events,
             hub,
