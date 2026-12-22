@@ -16,11 +16,23 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
+argon2 = "0.6.0"
 axum = "0.8.9"
+base64 = "0.22.1"
+getrandom = "0.4.4"
+hmac = "0.13.0"
 mime_guess = "2.0.5"
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 rust-embed = { version = "8.14.0", features = ["debug-embed"] }
+scrypt = { version = "0.12.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
+# Plain sqlx::query/query_as with FromRow, no query! macros: those need a
+# live database or a committed .sqlx/ cache at compile time, and the cross
+# build has neither. `macros` is only for migrate!, which embeds the files.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros", "derive"] }
+subtle = "2.6.1"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
@@ -28,7 +40,24 @@ url = "2.5.9"
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
 # Tests only.
 http-body-util = "0.1.5"
+tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
+
+# Password hashing is deliberately slow; unoptimised it is slower still by an
+# order of magnitude (a werkzeug scrypt hash takes seconds), which makes the
+# auth tests crawl. Optimise just the hashing crates in dev and test builds.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
 
 # Small static binaries for the Pis. The agent is downloaded on every update,
 # so size matters more than the last few percent of speed. Unwinding stays on:

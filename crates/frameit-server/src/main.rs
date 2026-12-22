@@ -1,10 +1,11 @@
 //! `frameit-server [serve]`, `frameit-server version`, `frameit-server healthcheck`.
 #![forbid(unsafe_code)]
 
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use frameit_server::{app, config, healthcheck, version};
+use frameit_server::{app_state, config, healthcheck, router, version};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
@@ -43,13 +44,16 @@ fn serve() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
-    let bind = match config::bind_addr() {
-        Ok(b) => b,
+    // Exit code 2 for configuration problems, so an orchestrator (or a
+    // human) can tell "fix the environment" from a crash.
+    let config = match config::Config::load() {
+        Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::FAILURE;
+            eprintln!("configuration error: {e}");
+            return ExitCode::from(2);
         }
     };
+    let bind = config.bind;
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(r) => r,
         Err(e) => {
@@ -58,6 +62,13 @@ fn serve() -> ExitCode {
         }
     };
     runtime.block_on(async move {
+        let state = match app_state(config).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("cannot open the database: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
         let listener = match tokio::net::TcpListener::bind(bind).await {
             Ok(l) => l,
             Err(e) => {
@@ -66,10 +77,15 @@ fn serve() -> ExitCode {
             }
         };
         tracing::info!("frameit-server {} listening on {bind}", version());
-        match axum::serve(listener, app())
+        let db = state.db.clone();
+        // ConnectInfo: the TCP peer, which client_ip falls back to.
+        let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+        let result = axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())
-            .await
-        {
+            .await;
+        // Checkpoints the WAL so the database file is complete on its own.
+        db.close().await;
+        match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!("server error: {e}");
