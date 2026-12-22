@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 use crate::assets::AssetSource;
 use crate::config::Config;
 use crate::db::{DB_FILE, Db};
+use crate::downloader::Downloads;
 use crate::session::Keys;
 use crate::throttle::LoginThrottle;
 
@@ -27,6 +28,7 @@ pub struct Inner {
     /// keep the slot for as long as the hash runs (see `auth.rs`).
     pub hash_slots: Arc<Semaphore>,
     pub assets: Arc<dyn AssetSource>,
+    pub downloads: Downloads,
 }
 
 impl std::ops::Deref for AppState {
@@ -42,6 +44,7 @@ impl AppState {
     pub async fn new(config: Config, assets: Arc<dyn AssetSource>) -> Result<Self, sqlx::Error> {
         let db = Db::open(&config.data_dir.join(DB_FILE)).await?;
         let keys = Keys::new(&config.secret_key);
+        let downloads = Downloads::new(&config.ytdlp_bin);
         Ok(Self(Arc::new(Inner {
             db,
             config,
@@ -49,6 +52,7 @@ impl AppState {
             throttle: LoginThrottle::default(),
             hash_slots: Arc::new(Semaphore::new(HASH_SLOTS)),
             assets,
+            downloads,
         })))
     }
 }

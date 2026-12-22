@@ -34,6 +34,7 @@ sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros", "derive"] }
 subtle = "2.6.1"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 url = "2.5.9"

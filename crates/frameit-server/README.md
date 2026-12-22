@@ -25,8 +25,11 @@ unset.
 | `SECRET_KEY` | unset | Signs admin sessions and derives every frame token. At least 16 characters. Unset: read from `DATA_DIR/secret.key`, created (random, 64 hex, mode 0600) if missing. An existing key file with looser permissions is tightened to 0600, never regenerated, so v1's key carries over and its kiosk URLs and frame tokens stay valid. Changing the key signs every admin out and invalidates every frame token. |
 | `TRUSTED_PROXY_HOPS` | `1` | Reverse proxies in front of the server (0-16). The client address (login throttling, logs) is the Nth `X-Forwarded-For` entry from the right, and only that: entries further left are client-supplied and ignored, and no other header is read. Fewer entries than N, or `0`: the TCP peer. **Set `0` when clients reach the server directly**; otherwise anyone can pick their own address and dodge the login lockout. |
 | `FORCE_HTTPS` | off | `1`/`true`/`yes`/`on`: the session cookie gets `Secure`, and every response sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`. Only for a deployment actually served over HTTPS: on plain HTTP the browser drops a Secure cookie and nobody can sign in. |
-| `MAX_UPLOAD_MB` | `16` | Largest poster or artwork upload (1-4096). Used by the upload routes (#7). |
-| `MAX_DOWNLOAD_MB` | `600` | Largest trailer download (1-65536). Used by the download worker (#7). |
+| `MAX_UPLOAD_MB` | `16` | Largest poster upload (1-4096), the whole request counted. Every other API body stops at 1 MiB. |
+| `MAX_DOWNLOAD_MB` | `600` | Largest trailer download (1-65536). yt-dlp applies it to each stream, and not at all to a video served in segments (HLS). So that a trailer can't fill the disk under the database, a download only starts with twice this plus 256 MB free in `VIDEOS_DIR`, and is stopped when its files take more than twice this plus 128 MB. |
+| `YTDLP_BIN` | `/usr/local/bin/yt-dlp` | yt-dlp, run for each trailer download. Missing: the server starts anyway and trailers play from YouTube. The three `*_BIN` paths must be absolute. |
+| `DENO_BIN` | `/usr/local/bin/deno` | The JavaScript runtime yt-dlp uses for YouTube. |
+| `FFMPEG_BIN` | `/usr/bin/ffmpeg` | Merges separate video and audio streams, for 720p. `ffprobe` is expected next to it. Missing: only pre-merged streams, usually 480p or less. |
 | `MAINTENANCE_INTERVAL_SECONDS` | `900` | How often the maintenance sweep runs (10 s to 7 days): log retention, orphaned videos, stalled downloads (#6, #7). |
 | `FRAMEIT_DISABLE_WORKERS` | off | `1`: no download worker or maintenance sweep (tests, one-shot commands). |
 | `RUST_LOG` | `info` | Log filter (`tracing-subscriber` syntax), e.g. `frameit_server=debug`. |
@@ -69,6 +72,32 @@ time, which the cross build in `Dockerfile.v2` doesn't have.
 Every `/api` route is registered in `src/routes.rs` with its access level, and
 `tests/route_coverage.rs` fails if any route outside the public allowlist
 answers an anonymous request with anything but 401.
+
+## Posters and trailers
+
+Posters are uploaded as multipart (`POST /api/posters`). The type is decided by
+the file's first bytes (JPEG, PNG, WebP or GIF), and the stored name is random.
+A poster title is `null` (use the default banner rotation) or text, where `""`
+means deliberately blank.
+
+Trailers are cached one at a time by yt-dlp, as `<youtube id>.mp4` with a
+`.jpg` thumbnail in `VIDEOS_DIR`. A failed download is retried after 5 minutes,
+doubling each time, and given up after 5 attempts; `last_error` in
+`GET /api/trailers` says why. `DELETE /api/trailers/{id}/cache` starts over.
+
+yt-dlp runs with a fixed command line, without a shell, and with only `PATH`,
+`HOME`, `PYTHONNOUSERSITE` and `PYTHONPATH` in its environment. It loads no
+configuration, plugins or Python packages from its home directory, `/tmp`. It is
+killed after 20 minutes, or when its files outgrow their space. It does run as
+the server's own user in the same container, so it is contained by how the
+container is run: read-only root, no capabilities, `no-new-privileges`, and
+`/tmp` as a tmpfs. Use `--init` as well (`init: true`
+in compose), so that helpers of a killed yt-dlp are reaped. Proxy variables are
+not passed on: downloads need direct internet access.
+
+`/images/{file}` and `/videos/{file}` are public, because a kiosk has no admin
+session. They serve only names the server generates, and never follow a symlink
+inside those directories.
 
 ## Security headers
 

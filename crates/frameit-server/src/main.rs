@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use frameit_server::workers::Workers;
 use frameit_server::{app_state, config, healthcheck, router, version};
 use tracing_subscriber::EnvFilter;
 
@@ -78,10 +79,18 @@ fn serve() -> ExitCode {
         };
         tracing::info!("frameit-server {} listening on {bind}", version());
         let db = state.db.clone();
+        let workers = Workers::start(&state);
         // ConnectInfo: the TCP peer, which client_ip falls back to.
         let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+        let stopping = async {
+            shutdown_signal().await;
+            // Before the open connections drain, not after: a kiosk streaming a
+            // video can hold that up until the container is killed, and a
+            // download would then stay claimed for two hours.
+            workers.stop().await;
+        };
         let result = axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+            .with_graceful_shutdown(stopping)
             .await;
         // Checkpoints the WAL so the database file is complete on its own.
         db.close().await;
