@@ -1,0 +1,16 @@
+{
+  "type": "response",
+  "id": "6f1c2c1e-8a4b-4d2e-9c1a-3b5d7e9f0a12",
+  "ok": true,
+  "result": {
+    "hostname": "frame-hall",
+    "uptime_seconds": 86400,
+    "cpu_percent": 12.5,
+    "ram_percent": 41.0,
+    "disk_percent": 63.2,
+    "cpu_temp": 48.3,
+    "version": "2.0.0+abc1234",
+    "arch": "arm",
+    "os": "Raspbian GNU/Linux 12 (bookworm)"
+  }
+}

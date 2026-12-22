@@ -1,0 +1,15 @@
+{
+  "type": "response",
+  "id": "6f1c2c1e-8a4b-4d2e-9c1a-3b5d7e9f0a12",
+  "ok": true,
+  "result": {
+    "hostname": "frame-hall",
+    "interfaces": [
+      {
+        "name": "wlan0",
+        "ip": "192.168.1.42"
+      }
+    ],
+    "ssid": "HomeNet"
+  }
+}

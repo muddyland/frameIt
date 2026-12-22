@@ -1,0 +1,9 @@
+{
+  "type": "hello",
+  "protocol": 1,
+  "agent_id": "0b9e6c4a-2f1d-4e8b-a7c3-5d9f1e2b4c6a",
+  "version": "2.0.0+abc1234",
+  "arch": "arm",
+  "hostname": "frame-hall",
+  "os": "Raspbian GNU/Linux 12 (bookworm)"
+}

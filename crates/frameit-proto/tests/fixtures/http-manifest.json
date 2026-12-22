@@ -1,0 +1,20 @@
+{
+  "version": "2.0.0+abc1234",
+  "files": {
+    "linux/amd64": {
+      "url": "/api/agents/releases/linux/amd64",
+      "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+      "size": 4194304
+    },
+    "linux/arm64": {
+      "url": "/api/agents/releases/linux/arm64",
+      "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+      "size": 3932160
+    },
+    "linux/arm": {
+      "url": "/api/agents/releases/linux/arm",
+      "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+      "size": 3670016
+    }
+  }
+}
