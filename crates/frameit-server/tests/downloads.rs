@@ -13,7 +13,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use common::TestServer;
 use frameit_server::downloader::{
-    MAX_ATTEMPTS, Options, claim, maybe_enqueue, min_free_bytes, process, run, ytdlp_args,
+    MAX_ATTEMPTS, Options, claim, max_used_bytes, maybe_enqueue, min_free_bytes, process, run,
+    ytdlp_args,
 };
 use frameit_server::maintenance::{requeue_pending_downloads, sweep_orphan_videos};
 use frameit_server::time::now;
@@ -218,6 +219,7 @@ async fn a_download_runs_exactly_this_command() {
             "--no-playlist",
             "--no-config",
             "--no-exec",
+            "--no-plugin-dirs",
             "--no-cache-dir",
             "--js-runtimes",
             "deno:/opt/deno",
@@ -257,8 +259,11 @@ async fn the_environment_is_cleared() {
     let mut names: Vec<&str> = env.iter().map(|v| v.split('=').next().unwrap()).collect();
     names.retain(|n| *n != "PYTHONPATH"); // passed on when the server has one
     names.sort_unstable();
-    assert_eq!(names, ["HOME", "PATH"], "{env:?}");
+    assert_eq!(names, ["HOME", "PATH", "PYTHONNOUSERSITE"], "{env:?}");
     assert!(env.contains(&"HOME=/tmp".to_owned()));
+    // HOME is world-writable outside a container, and Python would run code from
+    // the packages in it.
+    assert!(env.contains(&"PYTHONNOUSERSITE=1".to_owned()));
     // ffmpeg's directory first, so yt-dlp finds that one.
     assert!(env.iter().any(|v| v.starts_with("PATH=/bin:")), "{env:?}");
 }
@@ -349,6 +354,36 @@ async fn a_hanging_download_is_killed_with_its_children() {
     assert_eq!(row.last_error.as_deref(), Some("timed out after 1 s"));
     assert_eq!(r.videos(), [""; 0]);
     all_dead(&r.pids().await).await;
+}
+
+/// yt-dlp's own limit doesn't add up segments, so the server measures the files.
+#[tokio::test]
+async fn a_download_that_outgrows_its_space_is_killed_with_its_children() {
+    let r = rig("segments-hang").await;
+    assert_eq!(max_used_bytes(&r.s.state.config), (2 + 128) << 20);
+    r.add().await;
+    let start = std::time::Instant::now();
+    r.download().await;
+    assert!(start.elapsed() < r.opts.timeout / 2, "not the time limit");
+    let row = r.row().await;
+    assert_eq!(row.status(), "error");
+    assert_eq!(
+        row.last_error.as_deref(),
+        Some("over the size limit: its files took more than 130 MB")
+    );
+    assert_eq!(r.videos(), [""; 0]);
+    all_dead(&r.pids().await).await;
+}
+
+#[tokio::test]
+async fn a_download_that_outgrew_its_space_just_before_finishing_is_an_error() {
+    let r = rig("segments").await;
+    r.add().await;
+    r.download().await;
+    let row = r.row().await;
+    assert_eq!((row.status(), &row.cached_filename), ("error", &None));
+    assert!(row.last_error.unwrap().contains("size limit"));
+    assert_eq!(r.videos(), [""; 0]);
 }
 
 #[tokio::test]
@@ -546,6 +581,28 @@ async fn clearing_the_cache_restarts_a_running_download() {
     assert_eq!((row.download_attempts, r.runs()), (1, 2));
     assert_eq!(r.videos(), ["dQw4w9WgXcQ.jpg", "dQw4w9WgXcQ.mp4"]);
     worker.abort();
+}
+
+/// The clear lands when yt-dlp is done and there is nothing left to stop, so only
+/// the row says that the result isn't wanted any more.
+#[tokio::test]
+async fn a_download_that_finishes_after_its_cache_was_cleared_is_dropped() {
+    let r = rig("finish-later").await;
+    r.add().await;
+    let job = tokio::spawn({
+        let (state, opts) = (r.s.state.clone(), r.opts.clone());
+        async move { process(&state, ID, &opts).await }
+    });
+    eventually("the video to be written", || {
+        r.path("videos/dQw4w9WgXcQ.mp4").exists()
+    })
+    .await;
+    r.sql("UPDATE trailer SET cache_status = NULL").await;
+    std::fs::write(r.path("finish"), "").unwrap();
+    job.await.unwrap().unwrap();
+    let row = r.row().await;
+    assert_eq!((row.status(), &row.cached_filename), ("null", &None));
+    assert_eq!(r.videos(), [""; 0]);
 }
 
 #[tokio::test]

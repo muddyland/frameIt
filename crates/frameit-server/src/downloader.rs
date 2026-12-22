@@ -7,10 +7,14 @@
 //! - argv only, never a shell, with the fixed flags in [`ytdlp_args`]. The one
 //!   variable is an id that passed [`is_youtube_id`], inside a URL, after `--`:
 //!   it can't become an option or another site;
-//! - `--no-config` and `--no-exec`, so no file on disk adds options;
-//! - a cleared environment (`PATH`, `HOME=/tmp`, `PYTHONPATH`), so
-//!   `SECRET_KEY` and the rest of the server's environment stay out of it;
-//! - a wall-clock limit, a size limit and a free-disk check. A full disk would
+//! - nothing under `HOME` adds options or Python code. It is `/tmp`, which any
+//!   local user can write to when the server runs outside a container.
+//!   `--no-config` and `--no-exec` cover options, `--no-plugin-dirs` yt-dlp's
+//!   plugins, and `PYTHONNOUSERSITE` Python's own per-user packages;
+//! - a cleared environment (`PATH`, `HOME`, `PYTHONNOUSERSITE`, `PYTHONPATH`),
+//!   so `SECRET_KEY` and the rest of the server's environment stay out of it;
+//! - a wall-clock limit, a free-disk check before the start, and a limit on the
+//!   space its files take while it runs ([`max_used_bytes`]). A full disk would
 //!   take the database down with it;
 //! - its own process group, killed as a whole, so ffmpeg and deno don't outlive
 //!   a stopped yt-dlp.
@@ -18,12 +22,14 @@
 //! What it doesn't do: yt-dlp runs as the server's own user, in the same
 //! container. A code-execution bug in yt-dlp, ffmpeg or deno can read what the
 //! server can, the database and `secret.key` included. `--max-filesize` counts
-//! each stream on its own and only when YouTube states its size; the free-disk
-//! margin is what covers the rest. The environment has no proxy variables, so
-//! downloads need direct internet access.
+//! each HTTP response on its own, so a video served in segments passes it at any
+//! length; only the space limit stops that one. The space limit is measured four
+//! times a second, with 128 MB in reserve for what is written in between, and
+//! doesn't see what other programs write to the same disk. The environment has no
+//! proxy variables, so downloads need direct internet access.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -52,6 +58,9 @@ const MAX_ERROR_CHARS: usize = 255;
 /// How much of yt-dlp's stderr is held in memory.
 const STDERR_TAIL: usize = 8 * 1024;
 const MAX_THUMBNAIL: usize = 2 * 1024 * 1024;
+/// How often a running download's files are measured. Often, because ffmpeg's
+/// merge writes as fast as the disk goes, not as fast as the network.
+const SIZE_CHECK_EVERY: Duration = Duration::from_millis(250);
 
 /// What tests replace.
 #[derive(Clone)]
@@ -91,6 +100,15 @@ pub fn min_free_bytes(config: &Config) -> u64 {
         .max_download_bytes
         .saturating_mul(2)
         .saturating_add(256 * 1024 * 1024)
+}
+
+/// More than this in a download's files, partial ones included, and it is
+/// stopped. 128 MB less than [`min_free_bytes`]: at that size itself the disk
+/// could be full already, and files keep growing between two measurements. A
+/// video at the size limit still fits together with its audio and the merged
+/// copy of both.
+pub fn max_used_bytes(config: &Config) -> u64 {
+    min_free_bytes(config) - 128 * 1024 * 1024
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -333,6 +351,11 @@ async fn download(
         )));
     }
     run_ytdlp(config, youtube_id, opts.timeout, stop).await?;
+    // It may have finished before the next measurement.
+    let limit = max_used_bytes(config);
+    if used_bytes(videos, youtube_id).await? > limit {
+        return Err(too_large(limit));
+    }
     // Over the size limit, yt-dlp skips the video and still exits 0.
     let made = tokio::fs::metadata(videos.join(format!("{youtube_id}.mp4"))).await;
     if !made.is_ok_and(|m| m.is_file() && m.len() > 0) {
@@ -381,6 +404,7 @@ pub fn ytdlp_args(config: &Config, youtube_id: &str) -> io::Result<Vec<OsString>
         "--no-playlist".into(),
         "--no-config".into(),
         "--no-exec".into(),
+        "--no-plugin-dirs".into(),
         "--no-cache-dir".into(),
         "--js-runtimes".into(),
         js_runtime,
@@ -438,6 +462,7 @@ async fn run_ytdlp(
         .env_clear()
         .env("PATH", child_path(config))
         .env("HOME", "/tmp")
+        .env("PYTHONNOUSERSITE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -475,11 +500,58 @@ async fn run_ytdlp(
             Failure::Error(format!("timed out after {} s", timeout.as_secs()))
         }
         () = stop.notified() => Failure::Cancelled,
+        failure = outgrown(&config.videos_dir, youtube_id, max_used_bytes(config)) => failure,
     };
     group.kill();
     // Wait for it to be gone before the caller deletes its files.
     let _ = child.wait().await;
     Err(failure)
+}
+
+/// Returns once the download's files take more than `limit` bytes, or can't be
+/// measured: without the measurement nothing bounds them.
+async fn outgrown(videos: &Path, youtube_id: &str, limit: u64) -> Failure {
+    loop {
+        tokio::time::sleep(SIZE_CHECK_EVERY).await;
+        match used_bytes(videos, youtube_id).await {
+            Ok(used) if used <= limit => {}
+            Ok(_) => return too_large(limit),
+            Err(e) => return e.into(),
+        }
+    }
+}
+
+fn too_large(limit: u64) -> Failure {
+    Failure::Error(format!(
+        "over the size limit: its files took more than {} MB",
+        limit >> 20
+    ))
+}
+
+/// The size of everything a download of `youtube_id` has written so far.
+async fn used_bytes(videos: &Path, youtube_id: &str) -> io::Result<u64> {
+    let mut dir = tokio::fs::read_dir(videos).await?;
+    let mut total = 0u64;
+    while let Some(entry) = dir.next_entry().await? {
+        if !is_file_of(&entry.file_name(), youtube_id) {
+            continue;
+        }
+        match entry.metadata().await {
+            Ok(m) => total = total.saturating_add(m.len()),
+            // yt-dlp renames and deletes its partial files as it goes.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(total)
+}
+
+/// Whether `name` is `<youtube_id>.<something>`, as the video, its thumbnail and
+/// all of yt-dlp's partial files are.
+fn is_file_of(name: &OsStr, youtube_id: &str) -> bool {
+    name.to_str()
+        .and_then(|n| n.strip_prefix(youtube_id))
+        .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// Reads to the end and keeps the last [`STDERR_TAIL`] bytes.
@@ -543,8 +615,7 @@ async fn fetch_thumbnail(videos: &Path, youtube_id: &str, origin: &str) -> Resul
         .map_err(|e| e.to_string())
 }
 
-/// Removes everything a download of `youtube_id` may have left: the video, the
-/// thumbnail and yt-dlp's partial files, all named `<id>.<something>`.
+/// Removes everything a download of `youtube_id` may have left.
 pub async fn remove_cached_files(videos: &Path, youtube_id: &str) {
     if !is_youtube_id(youtube_id) {
         return;
@@ -553,12 +624,7 @@ pub async fn remove_cached_files(videos: &Path, youtube_id: &str) {
         return;
     };
     while let Ok(Some(entry)) = dir.next_entry().await {
-        let name = entry.file_name();
-        let ours = name
-            .to_str()
-            .and_then(|n| n.strip_prefix(youtube_id))
-            .is_some_and(|rest| rest.starts_with('.'));
-        if ours
+        if is_file_of(&entry.file_name(), youtube_id)
             && let Err(e) = tokio::fs::remove_file(entry.path()).await
             && e.kind() != io::ErrorKind::NotFound
         {

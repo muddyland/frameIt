@@ -26,7 +26,7 @@ unset.
 | `TRUSTED_PROXY_HOPS` | `1` | Reverse proxies in front of the server (0-16). The client address (login throttling, logs) is the Nth `X-Forwarded-For` entry from the right, and only that: entries further left are client-supplied and ignored, and no other header is read. Fewer entries than N, or `0`: the TCP peer. **Set `0` when clients reach the server directly**; otherwise anyone can pick their own address and dodge the login lockout. |
 | `FORCE_HTTPS` | off | `1`/`true`/`yes`/`on`: the session cookie gets `Secure`, and every response sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`. Only for a deployment actually served over HTTPS: on plain HTTP the browser drops a Secure cookie and nobody can sign in. |
 | `MAX_UPLOAD_MB` | `16` | Largest poster upload (1-4096), the whole request counted. Every other API body stops at 1 MiB. |
-| `MAX_DOWNLOAD_MB` | `600` | Largest trailer download (1-65536). A download only starts with twice this plus 256 MB free in `VIDEOS_DIR`, so a trailer can't fill the disk under the database. |
+| `MAX_DOWNLOAD_MB` | `600` | Largest trailer download (1-65536). yt-dlp applies it to each stream, and not at all to a video served in segments (HLS). So that a trailer can't fill the disk under the database, a download only starts with twice this plus 256 MB free in `VIDEOS_DIR`, and is stopped when its files take more than twice this plus 128 MB. |
 | `YTDLP_BIN` | `/usr/local/bin/yt-dlp` | yt-dlp, run for each trailer download. Missing: the server starts anyway and trailers play from YouTube. The three `*_BIN` paths must be absolute. |
 | `DENO_BIN` | `/usr/local/bin/deno` | The JavaScript runtime yt-dlp uses for YouTube. |
 | `FFMPEG_BIN` | `/usr/bin/ffmpeg` | Merges separate video and audio streams, for 720p. `ffprobe` is expected next to it. Missing: only pre-merged streams, usually 480p or less. |
@@ -86,10 +86,12 @@ doubling each time, and given up after 5 attempts; `last_error` in
 `GET /api/trailers` says why. `DELETE /api/trailers/{id}/cache` starts over.
 
 yt-dlp runs with a fixed command line, without a shell, and with only `PATH`,
-`HOME` and `PYTHONPATH` in its environment. It is killed after 20 minutes. It
-does run as the server's own user in the same container, so it is contained by
-how the container is run: read-only root, no capabilities,
-`no-new-privileges`, and `/tmp` as a tmpfs. Use `--init` as well (`init: true`
+`HOME`, `PYTHONNOUSERSITE` and `PYTHONPATH` in its environment. It loads no
+configuration, plugins or Python packages from its home directory, `/tmp`. It is
+killed after 20 minutes, or when its files outgrow their space. It does run as
+the server's own user in the same container, so it is contained by how the
+container is run: read-only root, no capabilities, `no-new-privileges`, and
+`/tmp` as a tmpfs. Use `--init` as well (`init: true`
 in compose), so that helpers of a killed yt-dlp are reaped. Proxy variables are
 not passed on: downloads need direct internet access.
 
