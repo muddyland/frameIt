@@ -15,6 +15,7 @@ use common::{ADMIN, PASSWORD, TestServer};
 use frameit_server::{
     db::{DB_FILE, Db},
     session::COOKIE_NAME,
+    state::HASH_SLOTS,
     throttle::LOGIN_MAX_ATTEMPTS,
 };
 use serde_json::json;
@@ -650,6 +651,82 @@ async fn login_trims_the_username() {
             &json!({ "username": " admin ", "password": PASSWORD }),
         )
         .await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+// ── hash slots ─────────────────────────────────────────────────────────────
+
+/// Polls until the server's hash semaphore has exactly `want` permits free,
+/// or panics once `timeout` has passed.
+async fn wait_for_free_permits(s: &TestServer, want: usize, timeout: std::time::Duration) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let free = s.state.hash_slots.available_permits();
+        if free == want {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "hash_slots stuck at {free} free permits, wanted {want}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hung_up_login_keeps_its_slot_until_the_hash_finishes() {
+    // A spawn_blocking task that has started cannot be cancelled, so the slot
+    // must be released when the hash finishes, not when the request goes
+    // away: otherwise hang-ups pile hashes up past HASH_SLOTS (issue #21).
+    let s = TestServer::new().await;
+    s.admin().await;
+    // A slow legacy hash (256 MiB scrypt, the server's memory ceiling) so the
+    // check is still running when the request is aborted. Made by real
+    // werkzeug 3.1.8 for PASSWORD, which the login below sends, like
+    // fixtures/werkzeug_hashes.tsv.
+    let slow_hash = "scrypt:262144:8:1$TxkzaM0TTTjS9Ekf$47bb58f1c0e46c56172043644786a91886af945362f81480daed1057dde535a5d6125a1f8d5e92f932109beb0ffd885d0117c378621d7730316189ace307b2d6";
+    sqlx::query("UPDATE admin_user SET password_hash = ?")
+        .bind(slow_hash)
+        .execute(&s.state.db.write)
+        .await
+        .unwrap();
+
+    let app = s.app.clone();
+    let login = tokio::spawn(async move {
+        use tower::ServiceExt;
+        let req = Request::post("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "username": ADMIN, "password": PASSWORD }).to_string(),
+            ))
+            .unwrap();
+        app.oneshot(req).await.unwrap()
+    });
+
+    // The permit is taken just before the blocking task starts; give the hash
+    // a moment to be really running before hanging up. The slow hash runs for
+    // hundreds of milliseconds, so aborting this soon cannot race its end.
+    wait_for_free_permits(&s, HASH_SLOTS - 1, std::time::Duration::from_secs(10)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+    // The client hangs up mid-hash.
+    login.abort();
+    let _ = login.await;
+
+    // The hash is still running, so its slot must still be held. On the old
+    // code the permit died with the request future and this reads HASH_SLOTS.
+    assert_eq!(
+        s.state.hash_slots.available_permits(),
+        HASH_SLOTS - 1,
+        "a hung-up login freed its slot while the hash was still running"
+    );
+
+    // And the slot comes back once the hash finishes.
+    wait_for_free_permits(&s, HASH_SLOTS, std::time::Duration::from_secs(120)).await;
+
+    // The hash is for PASSWORD, so with the slot back a correct password
+    // logs in; this fails if the stored hash does not match what is sent.
+    let (_, r) = s.login(PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK);
 }
 

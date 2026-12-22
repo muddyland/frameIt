@@ -11,12 +11,25 @@
 //!   it before spawning, so a new call site can't add a command by accident;
 //! - the environment is cleared, then `PATH`, `LANG` and the command's own
 //!   variables are set;
-//! - every command has a timeout and is killed when it expires (or when the
-//!   future is dropped);
+//! - every command except apt has a timeout. When it expires the command gets
+//!   SIGTERM, [`STOP_GRACE`] to finish, then SIGKILL. Dropping the future
+//!   does the same: each command runs in a task of its own, which outlives
+//!   the caller;
 //! - the stdin payload (the Wi-Fi passphrase) never appears in `Debug` output.
 //!
 //! It does not sandbox the commands themselves: what `apt-get upgrade` or the
 //! Wi-Fi helper do is the sudoers rule's and the helper's business.
+//!
+//! Stopping a command under sudo has limits. The agent can only signal sudo,
+//! which relays SIGTERM to the root command but cannot relay a SIGKILL. So:
+//!
+//! - SIGTERM always goes first. A root command that ignores it outlives the
+//!   SIGKILL that ends its sudo, and nothing here can stop it;
+//! - apt has no timeout and is never signalled, dropped future or not: killing
+//!   it mid-upgrade is worse than waiting (Contract 1). A hung apt keeps the
+//!   apt slot until the Pi reboots;
+//! - when the agent itself exits, nothing here signals what is still running,
+//!   apt included. That is up to its systemd unit (`KillMode`).
 //!
 //! [`Exec::fake`] swaps the process runner for a recorder, so method tests
 //! assert the exact argv, stdin and environment without running anything.
@@ -25,13 +38,15 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::process::{Child, Command};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 pub const SUDO: &str = "/usr/bin/sudo";
 pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
@@ -50,6 +65,14 @@ const MAX_CAPTURE: usize = 1024 * 1024;
 /// Streamed lines longer than this are split into chunks of this size.
 const MAX_LINE: usize = 16 * 1024;
 
+/// How long a command has between SIGTERM and SIGKILL. `wifi.connect`'s 45 s
+/// plus this twice (once more to reap) stays under the server's 60 s.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long to go on reading once the command has exited, for output still in
+/// the pipes. Bounded because something it left behind (a daemon started by a
+/// package's postinst) can hold them open for good.
+const DRAIN: Duration = Duration::from_secs(5);
+
 /// One command to run.
 #[derive(Clone)]
 pub struct Cmd {
@@ -57,23 +80,24 @@ pub struct Cmd {
     pub args: Vec<String>,
     pub stdin: Option<String>,
     pub env: Vec<(&'static str, String)>,
-    pub timeout: Duration,
+    /// `None`: run to completion and never signal it. Only for apt.
+    pub timeout: Option<Duration>,
 }
 
 impl Cmd {
-    pub fn new(program: &'static str, args: &[&str], timeout: Duration) -> Self {
+    pub fn new(program: &'static str, args: &[&str], timeout: impl Into<Option<Duration>>) -> Self {
         Self {
             program,
             args: args.iter().map(|s| (*s).to_owned()).collect(),
             stdin: None,
             env: Vec::new(),
-            timeout,
+            timeout: timeout.into(),
         }
     }
 
     /// `sudo -n <args>`: `-n` makes a missing sudoers rule fail at once
     /// instead of waiting for a password nobody will type.
-    pub fn sudo(args: &[&str], timeout: Duration) -> Self {
+    pub fn sudo(args: &[&str], timeout: impl Into<Option<Duration>>) -> Self {
         let mut all = vec!["-n"];
         all.extend_from_slice(args);
         Self::new(SUDO, &all, timeout)
@@ -120,7 +144,16 @@ pub fn allowed(program: &str, args: &[String]) -> bool {
         SUDO => match a.as_slice() {
             ["-n", REBOOT] => true,
             ["-n", APT_GET, "update"] => true,
-            ["-n", APT_GET, "upgrade", "-y"] => true,
+            [
+                "-n",
+                APT_GET,
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                "upgrade",
+                "-y",
+            ] => true,
             ["-n", SYSTEMCTL, "restart", s] => service(s),
             // The SSID was validated by the caller (printable, 1-32 chars);
             // one argument exactly, so nothing can be appended.
@@ -204,7 +237,7 @@ impl fmt::Debug for Exec {
 impl Exec {
     /// Real processes.
     pub fn system() -> Self {
-        Exec(Arc::new(SystemRunner))
+        Exec(Arc::new(SystemRunner::default()))
     }
 
     /// A recorder that answers every command with `reply(cmd)`.
@@ -242,7 +275,19 @@ fn check(cmd: &Cmd) -> Result<(), ExecError> {
     }
 }
 
-struct SystemRunner;
+struct SystemRunner {
+    grace: Duration,
+    drain: Duration,
+}
+
+impl Default for SystemRunner {
+    fn default() -> Self {
+        Self {
+            grace: STOP_GRACE,
+            drain: DRAIN,
+        }
+    }
+}
 
 impl Runner for SystemRunner {
     fn run<'a>(
@@ -251,65 +296,155 @@ impl Runner for SystemRunner {
         lines: Option<&'a mpsc::Sender<String>>,
     ) -> BoxFut<'a, Result<Output, ExecError>> {
         Box::pin(async move {
-            let mut command = Command::new(cmd.program);
-            command
-                .args(&cmd.args)
-                .env_clear()
-                .env("PATH", CHILD_PATH)
-                .env("LANG", "C.UTF-8")
-                .envs(cmd.env.iter().map(|(k, v)| (*k, v.as_str())))
-                .stdin(if cmd.stdin.is_some() {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                })
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            let mut child = command.spawn().map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound => ExecError::NotFound(cmd.program),
-                _ => ExecError::Io(e),
-            })?;
-            let stdin = child.stdin.take();
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-            let work = async {
-                let feed = async {
-                    if let (Some(mut pipe), Some(data)) = (stdin, cmd.stdin.as_ref()) {
-                        // A child that exits without reading stdin is not an error.
-                        let _ = pipe.write_all(data.as_bytes()).await;
-                        let _ = pipe.shutdown().await;
-                    }
-                };
-                let (out, err) = match lines {
-                    Some(tx) => {
-                        let ((), (), ()) =
-                            tokio::join!(feed, pump_lines(stdout, tx), pump_lines(stderr, tx));
-                        (Vec::new(), Vec::new())
-                    }
-                    None => {
-                        let ((), out, err) =
-                            tokio::join!(feed, read_capped(stdout), read_capped(stderr));
-                        (out, err)
-                    }
-                };
-                let status = child.wait().await.map_err(ExecError::Io)?;
-                Ok::<_, ExecError>(Output {
-                    code: exit_code(status),
-                    stdout: String::from_utf8_lossy(&out).into_owned(),
-                    stderr: String::from_utf8_lossy(&err).into_owned(),
-                })
-            };
-            match tokio::time::timeout(cmd.timeout, work).await {
-                Ok(r) => r,
-                // Dropping `work` drops the child, and kill_on_drop kills it.
-                Err(_) => Err(ExecError::Timeout(cmd.timeout)),
-            }
+            // The command gets its own task, which owns the process and its
+            // pipes. Dropping this future drops `caller`, and that only tells
+            // the task: if the pipes closed with it, a command still printing
+            // (apt, or anything cleaning up) would die of SIGPIPE.
+            let (caller, gone) = oneshot::channel();
+            let task = supervise(cmd.clone(), lines.cloned(), gone, self.grace, self.drain);
+            let result = tokio::spawn(task).await;
+            drop(caller);
+            result.unwrap_or_else(|e| Err(ExecError::Io(io::Error::other(e))))
         })
     }
 }
 
-fn exit_code(status: std::process::ExitStatus) -> i32 {
+/// Runs `cmd` to its exit, or stops it at its timeout or once `caller_gone`
+/// resolves. A command without a timeout is never stopped.
+async fn supervise(
+    cmd: Cmd,
+    lines: Option<mpsc::Sender<String>>,
+    caller_gone: oneshot::Receiver<()>,
+    grace: Duration,
+    drain: Duration,
+) -> Result<Output, ExecError> {
+    let mut child = Command::new(cmd.program)
+        .args(&cmd.args)
+        .env_clear()
+        .env("PATH", CHILD_PATH)
+        .env("LANG", "C.UTF-8")
+        .envs(cmd.env.iter().map(|(k, v)| (*k, v.as_str())))
+        .stdin(if cmd.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => ExecError::NotFound(cmd.program),
+            _ => ExecError::Io(e),
+        })?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = {
+        let io = async {
+            let feed = async {
+                if let (Some(mut pipe), Some(data)) = (stdin, cmd.stdin.as_ref()) {
+                    // A child that exits without reading stdin is not an error.
+                    let _ = pipe.write_all(data.as_bytes()).await;
+                    let _ = pipe.shutdown().await;
+                }
+            };
+            match &lines {
+                Some(tx) => {
+                    tokio::join!(feed, pump_lines(stdout, tx), pump_lines(stderr, tx));
+                }
+                None => {
+                    tokio::join!(
+                        feed,
+                        read_capped(stdout, &mut out),
+                        read_capped(stderr, &mut err)
+                    );
+                }
+            }
+        };
+        let mut io = std::pin::pin!(io);
+        let mut io_done = false;
+        let stop = async {
+            match cmd.timeout {
+                Some(limit) => {
+                    let _ = tokio::time::timeout(limit, caller_gone).await;
+                    limit
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let ended = tokio::select! {
+            status = exited(&mut child, io.as_mut(), &mut io_done) => Ok(status),
+            limit = stop => Err(limit),
+        };
+        let status = match ended {
+            Ok(status) => status.map_err(ExecError::Io)?,
+            Err(limit) => {
+                send_term(&child, cmd.program);
+                let stopped = exited(&mut child, io.as_mut(), &mut io_done);
+                if tokio::time::timeout(grace, stopped).await.is_err() {
+                    force_kill(&mut child, cmd.program, grace).await;
+                }
+                return Err(ExecError::Timeout(limit));
+            }
+        };
+        if !io_done && tokio::time::timeout(drain, io).await.is_err() {
+            tracing::debug!(
+                program = cmd.program,
+                "exited, but something it started still holds its output open"
+            );
+        }
+        status
+    };
+    Ok(Output {
+        code: exit_code(status),
+        stdout: String::from_utf8_lossy(&out).into_owned(),
+        stderr: String::from_utf8_lossy(&err).into_owned(),
+    })
+}
+
+/// Waits for the exit while driving `io`. The exit decides, not the end of the
+/// output: see [`DRAIN`].
+async fn exited(
+    child: &mut Child,
+    mut io: Pin<&mut impl Future<Output = ()>>,
+    io_done: &mut bool,
+) -> io::Result<ExitStatus> {
+    loop {
+        tokio::select! {
+            status = child.wait() => return status,
+            () = &mut io, if !*io_done => *io_done = true,
+        }
+    }
+}
+
+/// SIGTERM to the child itself; sudo relays it to the command. (It drops
+/// signals sent from a process group that sudo or the command leads, so a
+/// command can't stop itself through sudo. The agent is never in one.)
+fn send_term(child: &Child, program: &str) {
+    // No id means it was already reaped, so this can't hit a reused pid.
+    let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) else {
+        return;
+    };
+    if let Err(e) = kill(Pid::from_raw(pid), Signal::SIGTERM) {
+        tracing::warn!(program, error = %e, "cannot send SIGTERM");
+    }
+}
+
+/// The end of the grace period. The wait is bounded too, so a process that
+/// can't be killed doesn't hang the request; tokio reaps it later.
+async fn force_kill(child: &mut Child, program: &str, wait: Duration) {
+    tracing::warn!(program, "ignored SIGTERM; sending SIGKILL");
+    if let Err(e) = child.start_kill() {
+        tracing::warn!(program, error = %e, "cannot send SIGKILL");
+    }
+    if tokio::time::timeout(wait, child.wait()).await.is_err() {
+        tracing::error!(program, "still running after SIGKILL");
+    }
+}
+
+fn exit_code(status: ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status
         .code()
@@ -317,11 +452,10 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
         .unwrap_or(-1)
 }
 
-async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
-    let Some(mut pipe) = pipe else {
-        return Vec::new();
-    };
-    let mut kept = Vec::new();
+/// Reads `pipe` to its end, keeping the first [`MAX_CAPTURE`] bytes in `kept`
+/// (the caller's, so what was read survives giving up on the rest).
+async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>, kept: &mut Vec<u8>) {
+    let Some(mut pipe) = pipe else { return };
     let mut buf = [0u8; 8192];
     loop {
         match pipe.read(&mut buf).await {
@@ -332,7 +466,6 @@ async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
             }
         }
     }
-    kept
 }
 
 /// Forwards `pipe` to `tx` line by line. A line longer than [`MAX_LINE`] is
@@ -391,6 +524,8 @@ pub struct FakeReply {
     /// Simulate a missing program or a timeout instead of an exit.
     pub not_found: bool,
     pub timeout: bool,
+    /// The command "runs" until this is notified, then answers as above.
+    pub until: Option<Arc<Notify>>,
 }
 
 impl FakeReply {
@@ -467,7 +602,11 @@ impl Runner for FakeRunner {
                 return Err(ExecError::NotFound(cmd.program));
             }
             if r.timeout {
-                return Err(ExecError::Timeout(cmd.timeout));
+                let limit = cmd.timeout.expect("a command without a timeout timed out");
+                return Err(ExecError::Timeout(limit));
+            }
+            if let Some(finished) = &r.until {
+                finished.notified().await;
             }
             if let Some(tx) = lines {
                 for l in &r.lines {
@@ -493,6 +632,8 @@ impl Runner for FakeRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+    use std::time::Instant;
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| (*x).to_owned()).collect()
@@ -501,7 +642,15 @@ mod tests {
     #[test]
     fn the_table_is_exact() {
         assert!(allowed(SUDO, &s(&["-n", REBOOT])));
-        assert!(allowed(SUDO, &s(&["-n", APT_GET, "upgrade", "-y"])));
+        let (confdef, confold) = (
+            "Dpkg::Options::=--force-confdef",
+            "Dpkg::Options::=--force-confold",
+        );
+        assert!(allowed(SUDO, &s(&["-n", APT_GET, "update"])));
+        assert!(allowed(
+            SUDO,
+            &s(&["-n", APT_GET, "-o", confdef, "-o", confold, "upgrade", "-y"])
+        ));
         assert!(allowed(
             SUDO,
             &s(&["-n", SYSTEMCTL, "restart", "frameit-ui"])
@@ -514,6 +663,29 @@ mod tests {
             (SUDO, s(&[REBOOT])),
             (SUDO, s(&["-n", "reboot"])),
             (SUDO, s(&["-n", APT_GET, "upgrade"])),
+            // The argv before the conffile options (#20), and near misses:
+            // apt's -o can set hooks that run any command as root.
+            (SUDO, s(&["-n", APT_GET, "upgrade", "-y"])),
+            (SUDO, s(&["-n", APT_GET, "-o", confdef, "upgrade", "-y"])),
+            (
+                SUDO,
+                s(&[
+                    "-n",
+                    APT_GET,
+                    "-o",
+                    confdef,
+                    "-o",
+                    "APT::Update::Pre-Invoke::=id",
+                    "upgrade",
+                    "-y",
+                ]),
+            ),
+            (
+                SUDO,
+                s(&[
+                    "-n", APT_GET, "-o", confdef, "-o", confold, "upgrade", "-y", "x",
+                ]),
+            ),
             (SUDO, s(&["-n", APT_GET, "install", "x"])),
             (SUDO, s(&["-n", SYSTEMCTL, "restart", "ssh"])),
             (SUDO, s(&["-n", WIFI_HELPER, "net", "extra"])),
@@ -549,7 +721,53 @@ mod tests {
     // The real runner, against programs every Linux has. These bypass the
     // table on purpose: they test the process plumbing, not the allowlist.
     async fn raw(cmd: Cmd, lines: Option<&mpsc::Sender<String>>) -> Result<Output, ExecError> {
-        SystemRunner.run(&cmd, lines).await
+        SystemRunner::default().run(&cmd, lines).await
+    }
+
+    /// `/bin/sh -c script sh <dir>`: the scripts leave their traces in `$1`.
+    fn sh(script: &str, dir: &Path, timeout: impl Into<Option<Duration>>) -> Cmd {
+        Cmd::new(
+            "/bin/sh",
+            &["-c", script, "sh", dir.to_str().unwrap()],
+            timeout,
+        )
+    }
+
+    /// Stands in for sudo: on SIGTERM it stops the command it started, then
+    /// leaves a marker. The `echo` comes first, so closed pipes would kill it
+    /// with SIGPIPE before it gets that far.
+    const RELAY: &str = r#"
+        trap 'echo stopping; kill $!; wait $!; echo > "$1/term"; exit 0' TERM
+        sleep 30 &
+        echo $! > "$1/tmp"; mv "$1/tmp" "$1/pid"
+        wait"#;
+    /// Ignores SIGTERM (an ignored signal stays ignored across exec).
+    const STUBBORN: &str = r#"
+        trap '' TERM
+        echo $$ > "$1/tmp"; mv "$1/tmp" "$1/pid"
+        exec sleep 30"#;
+
+    async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Whether the process that wrote `pid` is still there.
+    fn alive(dir: &Path) -> bool {
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        Path::new("/proc").join(pid.trim()).exists()
+    }
+
+    /// Starts `cmd` in a task, and drops its future once `pid` is written.
+    async fn drop_once_started(runner: SystemRunner, cmd: Cmd, dir: &Path) {
+        let task = tokio::spawn(async move { runner.run(&cmd, None).await });
+        eventually("the command started", || dir.join("pid").exists()).await;
+        assert!(alive(dir));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
     }
 
     #[tokio::test]
@@ -607,6 +825,83 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, ExecError::Timeout(_)));
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_timeout_sends_sigterm_and_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = raw(sh(RELAY, dir.path(), Duration::from_secs(2)), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ExecError::Timeout(_)));
+        assert!(dir.path().join("term").exists(), "the shell saw SIGTERM");
+        assert!(!alive(dir.path()), "its child is gone too");
+    }
+
+    #[tokio::test]
+    async fn ignoring_sigterm_gets_sigkill_after_the_grace_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = SystemRunner {
+            grace: Duration::from_millis(500),
+            ..SystemRunner::default()
+        };
+        let t = Instant::now();
+        let err = runner
+            .run(&sh(STUBBORN, dir.path(), Duration::from_secs(2)), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ExecError::Timeout(_)));
+        assert!(t.elapsed() >= Duration::from_millis(2500));
+        assert!(!alive(dir.path()));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_future_stops_the_command_the_same_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = sh(RELAY, dir.path(), Duration::from_secs(60));
+        drop_once_started(SystemRunner::default(), cmd, dir.path()).await;
+        eventually("SIGTERM arrived", || dir.path().join("term").exists()).await;
+        assert!(!alive(dir.path()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let runner = SystemRunner {
+            grace: Duration::from_millis(200),
+            ..SystemRunner::default()
+        };
+        let cmd = sh(STUBBORN, dir.path(), Duration::from_secs(60));
+        drop_once_started(runner, cmd, dir.path()).await;
+        eventually("SIGKILL after the grace", || !alive(dir.path())).await;
+    }
+
+    #[tokio::test]
+    async fn without_a_timeout_a_drop_leaves_the_command_running() {
+        let dir = tempfile::tempdir().unwrap();
+        // The echo would end it with SIGPIPE if the drop closed its stdout.
+        let script = r#"
+            trap 'echo > "$1/term"' TERM
+            echo $$ > "$1/tmp"; mv "$1/tmp" "$1/pid"
+            sleep 2; echo still here; echo > "$1/finished""#;
+        drop_once_started(
+            SystemRunner::default(),
+            sh(script, dir.path(), None),
+            dir.path(),
+        )
+        .await;
+        eventually("it finished", || dir.path().join("finished").exists()).await;
+        assert!(!dir.path().join("term").exists(), "it was signalled");
+    }
+
+    #[tokio::test]
+    async fn the_exit_counts_even_if_a_leftover_holds_the_output_open() {
+        let runner = SystemRunner {
+            drain: Duration::from_millis(200),
+            ..SystemRunner::default()
+        };
+        let cmd = Cmd::new("/bin/sh", &["-c", "sleep 8 & echo hi; exit 3"], None);
+        let t = Instant::now();
+        let out = runner.run(&cmd, None).await.unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (3, "hi\n"));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     }
 
     #[tokio::test]
