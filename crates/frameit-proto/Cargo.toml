@@ -1,0 +1,11 @@
+[package]
+name = "frameit-proto"
+description = "FrameIT agent <-> server protocol types (Contract 1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

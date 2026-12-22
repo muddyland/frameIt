@@ -1,0 +1,124 @@
+# FrameIT v2: the cross build in Dockerfile.v2, smoke-tested before it is
+# pushed as $CI_REGISTRY_IMAGE:v2-<ref slug>. The legacy :<branch> image from
+# the `build` job is untouched until cutover (#16).
+#
+# Package sources are passed to the build only when the group sets them
+# (CARGO_SPARSE_MIRROR, NPM_CONFIG_REGISTRY, PIP_INDEX_URL); unset, the public
+# registries apply. USE_DHI=true puts the runtime on a Docker Hardened Image.
+
+build:image:v2:
+  stage: build
+  tags: [saas-linux-small-amd64]
+  image: docker:29.10.2
+  services:
+    # Explicit alias, so a registry prefix on the image can't move the
+    # service's hostname away from "docker".
+    - name: docker:29.10.2-dind
+      alias: docker
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths:
+          - crates/**/*
+          - web/**/*
+          - Cargo.toml
+          - Cargo.lock
+          - rust-toolchain.toml
+          - Dockerfile.v2
+          - Dockerfile.v2.dockerignore
+          - ci/image-v2.yml
+          - ci/zigbuild-requirements.txt
+        compare_to: refs/heads/main
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+    # Full history: the agent version names the last commit that touched the
+    # agent, which a shallow clone may not contain.
+    GIT_DEPTH: "0"
+    IMAGE: $CI_REGISTRY_IMAGE:v2-$CI_COMMIT_REF_SLUG
+    # v2 runs on Python 3.14 (yt-dlp only); the legacy build keeps 3.12.
+    V2_DHI_PYTHON_TAG: "3.14-debian13"
+    # The throwaway container that runs the ARM agents under qemu-user.
+    QEMU_IMAGE: debian:trixie-slim
+  before_script:
+    - until docker info >/dev/null 2>&1; do sleep 1; done
+    - docker version --format 'client {{.Client.Version}} server {{.Server.Version}}'
+    - docker buildx version
+  script:
+    - |
+      set -eu
+      AGENT_GIT_SHA=$(git log -1 --format=%h -- crates/frameit-agent crates/frameit-proto)
+      echo "server ${CI_COMMIT_SHORT_SHA}, agent ${AGENT_GIT_SHA:-unknown}"
+      set -- --build-arg GIT_SHA="$CI_COMMIT_SHORT_SHA" --build-arg AGENT_GIT_SHA="$AGENT_GIT_SHA"
+      # docker build does not inherit the job's environment, so the package
+      # sources are passed through explicitly, and only when set.
+      for v in CARGO_SPARSE_MIRROR NPM_CONFIG_REGISTRY PIP_INDEX_URL; do
+        eval "val=\${$v:-}"
+        if [ -n "$val" ]; then set -- "$@" --build-arg "$v=$val"; fi
+      done
+      if [ "${USE_DHI:-false}" = "true" ]; then
+        dhi="${DHI_PYTHON_IMAGE:-dhi/python}:${V2_DHI_PYTHON_TAG}"
+        echo "USE_DHI=true: runtime image on $dhi"
+        set -- "$@" --build-arg PYTHON_BUILDER_IMAGE="$dhi-dev" --build-arg PYTHON_RUNTIME_IMAGE="$dhi"
+      fi
+      # --provenance/--sbom off: Docker 29 would otherwise push an OCI index,
+      # which the GitLab registry rejects with "blob unknown to registry".
+      docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+        -f Dockerfile.v2 "$@" --tag "$IMAGE" .
+
+    # ── Smoke test 1: the server, hardened the way a deployment runs it ──
+    - docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL
+        --security-opt no-new-privileges "$IMAGE"
+    - |
+      set -eu
+      ok=""
+      for i in $(seq 30); do
+        if docker exec smoke /app/frameit-server healthcheck; then ok=1; break; fi
+        sleep 1
+      done
+      if [ -z "$ok" ]; then docker logs smoke; exit 1; fi
+      echo "healthcheck subcommand: exit 0"
+      # The healthz body, and the embedded web build behind /admin/ and
+      # /kiosk/, through the image's own Python (no curl, and no shell on the
+      # hardened base).
+      docker exec -e SHA="$CI_COMMIT_SHORT_SHA" smoke python -c "$(cat ci/smoke_v2.py)"
+      test "$(docker inspect --format '{{.Config.User}}' "$IMAGE")" = "10001:10001"
+      docker exec smoke /app/frameit-server version
+
+    # ── Smoke test 2: the bundled agents ──
+    - rm -rf agent-bin && docker cp smoke:/app/agent-bin ./agent-bin
+    - docker rm -fv smoke
+    - ls -l agent-bin && cat agent-bin/VERSION agent-bin/SHA256SUMS
+    - |
+      set -eu
+      # Debian's file, sha256sum and qemu-user in a throwaway container. Never
+      # register binfmt handlers on the runner: qemu is called explicitly.
+      docker create --name qemu "$QEMU_IMAGE" sleep 900 >/dev/null
+      docker start qemu >/dev/null
+      docker cp agent-bin qemu:/bins
+      docker exec -e EXPECT="$(cat agent-bin/VERSION)" qemu sh -euc '
+        apt-get update -qq >/dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends file qemu-user >/dev/null
+        cd /bins
+        sha256sum -c SHA256SUMS
+        file frameit-agent-linux-*
+        for pair in "amd64:x86-64" "arm64:ARM aarch64" "arm:ARM, EABI5"; do
+          a=${pair%%:*}; m=${pair#*:}; f="frameit-agent-linux-$a"
+          info=$(file -b "$f")
+          case "$info" in *"$m"*) ;; *) echo "$f: expected $m, got: $info"; exit 1;; esac
+          case "$info" in *"statically linked"*|*"static-pie linked"*) ;; *) echo "$f is not static: $info"; exit 1;; esac
+          case "$info" in *interpreter*) echo "$f has an ELF interpreter: $info"; exit 1;; esac
+        done
+        for run in "amd64:" "arm64:qemu-aarch64" "arm:qemu-arm"; do
+          a=${run%%:*}; q=${run#*:}
+          out=$($q ./frameit-agent-linux-$a version)
+          echo "$a: $out"
+          [ "$out" = "$EXPECT" ] || { echo "expected $EXPECT"; exit 1; }
+        done
+      '
+      docker rm -fv qemu >/dev/null
+
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    - docker push "$IMAGE"
+  after_script:
+    - docker rm -fv smoke qemu >/dev/null 2>&1 || true

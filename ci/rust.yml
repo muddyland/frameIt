@@ -1,0 +1,71 @@
+# FrameIT v2: Rust workspace checks. Runs on main, and on branches whose diff
+# against main touches the workspace (that covers every MR that does).
+#
+# Nothing here names an internal host: crates come from crates.io unless the
+# CARGO_SPARSE_MIRROR group variable holds a sparse registry URL.
+
+.v2_rust_rules:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths:
+          - crates/**/*
+          - Cargo.toml
+          - Cargo.lock
+          - rust-toolchain.toml
+          - ci/rust.yml
+        compare_to: refs/heads/main
+
+.v2_rust_base:
+  extends: .v2_rust_rules
+  # Keep in step with rust-toolchain.toml and Dockerfile.v2: each release
+  # adds clippy lints, and a floating tag would turn the pipeline red on a day
+  # nothing in the repository changed.
+  image: rust:1.100.1-slim-trixie
+  tags: [saas-linux-small-amd64]
+  variables:
+    # Inside the project directory so the registry cache can be saved.
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo
+    CARGO_TERM_COLOR: always
+  before_script:
+    # cargo has no environment variable for source replacement, so the mirror
+    # (when there is one) is written to its config file.
+    - |
+      if [ -n "${CARGO_SPARSE_MIRROR:-}" ]; then
+        mkdir -p "$CARGO_HOME"
+        printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "%s"\n' \
+          "$CARGO_SPARSE_MIRROR" > "$CARGO_HOME/config.toml"
+      fi
+    - rustc --version && cargo --version
+  cache:
+    # One cache per lockfile and job: clippy and test build different
+    # artefacts, and sharing a target directory makes each rebuild the other's.
+    key:
+      files: [Cargo.lock]
+      prefix: $CI_JOB_NAME_SLUG
+    paths:
+      - .cargo/registry/index
+      - .cargo/registry/cache
+      - target
+
+rust:fmt:
+  extends: .v2_rust_base
+  stage: lint
+  cache: []
+  script:
+    - rustup component add rustfmt
+    - cargo fmt --all --check
+
+rust:clippy:
+  extends: .v2_rust_base
+  stage: lint
+  script:
+    - rustup component add clippy
+    - cargo clippy --workspace --all-targets --locked -- -D warnings
+
+rust:test:
+  extends: .v2_rust_base
+  stage: test
+  script:
+    - cargo test --workspace --locked

@@ -1,0 +1,133 @@
+# FrameIT v2: the Rust server with the Vue UI embedded, plus the Pi agent for
+# every supported architecture, all cross-compiled on the build host with
+# cargo-zigbuild. No emulation: every build stage runs on $BUILDPLATFORM.
+#
+# No `# syntax=` line: BuildKit's built-in frontend (Docker 23+) already has
+# RUN --mount, and pulling docker/dockerfile adds one more image to trust.
+#
+#   docker buildx build --platform linux/amd64 -f Dockerfile.v2 \
+#     --build-arg GIT_SHA=$(git rev-parse --short HEAD) \
+#     --build-arg AGENT_GIT_SHA=$(git log -1 --format=%h -- crates/frameit-agent crates/frameit-proto) .
+#
+# Every package source is a build arg (CARGO_SPARSE_MIRROR, NPM_CONFIG_REGISTRY,
+# PIP_INDEX_URL). Unset, the public registries apply, so the public mirror of
+# this repository builds as it is.
+#
+# The legacy Python app keeps its own Dockerfile until cutover (#16).
+
+# Keep RUST_IMAGE in step with rust-toolchain.toml and ci/rust.yml.
+ARG RUST_IMAGE=rust:1.100.1-slim-trixie
+ARG NODE_IMAGE=node:24-alpine
+# Python is in the runtime image only for yt-dlp (#7); no FrameIT code is Python.
+# CI's USE_DHI swaps both for the Docker Hardened Images pair
+# dhi/python:3.14-debian13-dev / dhi/python:3.14-debian13. Same libc on both
+# sides: #7 copies ffmpeg's glibc libraries from one to the other.
+ARG PYTHON_BUILDER_IMAGE=python:3.14-slim
+ARG PYTHON_RUNTIME_IMAGE=python:3.14-slim
+
+# ── web: the admin and kiosk builds ─────────────────────────────────────────
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web
+ARG NPM_CONFIG_REGISTRY
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+# An empty NPM_CONFIG_REGISTRY would be read as "no registry"; unset it so npm
+# falls back to its default.
+RUN if [ -z "${NPM_CONFIG_REGISTRY:-}" ]; then unset NPM_CONFIG_REGISTRY; fi; \
+    npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+# ── rust: server and agent for amd64, arm64 and armv7 ───────────────────────
+FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS rust
+ARG PIP_INDEX_URL
+# Optional sparse crates.io mirror ("sparse+https://.../"). Empty means crates.io.
+ARG CARGO_SPARSE_MIRROR=""
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-pip \
+ && rm -rf /var/lib/apt/lists/*
+# Zig is the cross linker and C compiler for every target (ring and friends
+# compile C), so no per-target GCC toolchains are needed. Hash-pinned.
+COPY ci/zigbuild-requirements.txt /tmp/zigbuild-requirements.txt
+RUN pip install --break-system-packages --no-cache-dir --require-hashes \
+      -r /tmp/zigbuild-requirements.txt \
+ && cargo-zigbuild --version
+RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
+# cargo has no environment variable for source replacement, so the mirror
+# (when there is one) is written to its config file, as ci/rust.yml does.
+RUN if [ -n "$CARGO_SPARSE_MIRROR" ]; then \
+      printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "%s"\n' \
+        "$CARGO_SPARSE_MIRROR" > "$CARGO_HOME/config.toml"; \
+    fi
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates ./crates
+# Before the server build: rust-embed bakes web/dist into the binary.
+COPY --from=web /src/web/dist ./web/dist
+
+# Short shas, injected at compile time. GIT_SHA versions the server;
+# AGENT_GIT_SHA is the last commit touching the agent or the protocol crate,
+# so a server-only change doesn't flag every agent as outdated.
+ARG GIT_SHA=""
+ARG AGENT_GIT_SHA=""
+ARG TARGETARCH
+ENV FRAMEIT_GIT_SHA=${GIT_SHA} \
+    FRAMEIT_AGENT_GIT_SHA=${AGENT_GIT_SHA}
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    set -eu; \
+    mkdir -p /out/agent /out/server /out/empty; \
+    for t in x86_64-unknown-linux-musl:amd64 aarch64-unknown-linux-musl:arm64 armv7-unknown-linux-musleabihf:arm; do \
+      triple=${t%%:*}; arch=${t##*:}; \
+      cargo zigbuild --release --locked --target "$triple" -p frameit-agent -p frameit-server; \
+      cp "target/$triple/release/frameit-agent" "/out/agent/frameit-agent-linux-$arch"; \
+      if [ "$arch" = "${TARGETARCH:-amd64}" ]; then \
+        cp "target/$triple/release/frameit-server" /out/server/frameit-server; \
+      fi; \
+    done; \
+    test -x /out/server/frameit-server || { echo "no server build for TARGETARCH=$TARGETARCH"; exit 1; }; \
+    agent_version=$(cargo pkgid -p frameit-agent | sed 's/.*[#@]//'); \
+    echo "${agent_version}+${AGENT_GIT_SHA:-unknown}" > /out/agent/VERSION; \
+    cd /out/agent && sha256sum frameit-agent-linux-* > SHA256SUMS; \
+    cat VERSION SHA256SUMS; ls -l /out/agent /out/server
+
+# ── media: ffmpeg, yt-dlp and deno for trailer downloads ────────────────────
+# TODO(#7): ffmpeg/ffprobe plus the libraries the runtime image lacks, copied
+# the way the legacy Dockerfile does it; yt-dlp + yt-dlp-ejs with
+# `pip install --target /opt/pydeps` (PIP_INDEX_URL); deno from the npm
+# package @deno/linux-x64-glibc (checksummed by npm's integrity). Nothing uses
+# this stage yet, so BuildKit skips it.
+FROM ${PYTHON_BUILDER_IMAGE} AS media
+
+# ── runtime ─────────────────────────────────────────────────────────────────
+# No RUN steps: the hardened runtime has no shell, so everything here is a
+# COPY or metadata and the stage builds the same way on either base.
+FROM ${PYTHON_RUNTIME_IMAGE}
+
+WORKDIR /frameit
+# uid 10001 has no home and the root filesystem may be read-only; yt-dlp (#7)
+# puts its cache under $HOME. A hardened deployment mounts /tmp as a tmpfs.
+ENV HOME=/tmp
+
+# Root-owned, so the process can't rewrite its own code or the agent binaries
+# it hands to the frames.
+COPY --from=rust /out/server/frameit-server /app/frameit-server
+COPY --from=rust /out/agent/ /app/agent-bin/
+
+# Same uid and volumes as the legacy image, so an upgrade keeps its data.
+COPY --from=rust --chown=10001:10001 /out/empty /frameit/config
+COPY --from=rust --chown=10001:10001 /out/empty /frameit/images
+COPY --from=rust --chown=10001:10001 /out/empty /frameit/videos
+VOLUME ["/frameit/config", "/frameit/images", "/frameit/videos"]
+
+USER 10001:10001
+EXPOSE 5000
+
+# Exec form, and the binary checks itself: there's no shell or curl.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/app/frameit-server", "healthcheck"]
+
+# Setting ENTRYPOINT clears the base image's CMD (python3), which would
+# otherwise be passed through as an argument.
+ENTRYPOINT ["/app/frameit-server"]
+CMD ["serve"]
