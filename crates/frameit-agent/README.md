@@ -58,9 +58,17 @@ Only these, as argv with absolute paths and no shell (`src/exec.rs` enforces
 the list). The sudo rules the installer writes must match them:
 
 - `sudo -n /sbin/reboot`
-- `sudo -n /usr/bin/apt-get update`, `sudo -n /usr/bin/apt-get upgrade -y`
+- `sudo -n /usr/bin/apt-get update`
+- `sudo -n /usr/bin/apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y`,
+  with `DEBIAN_FRONTEND=noninteractive` (the sudo rules must keep that variable
+  for `apt-get`)
 - `sudo -n /usr/bin/systemctl restart frameit-ui|frameit-agent`
 - `sudo -n /usr/local/sbin/frameit-wifi-connect <ssid>`, with the passphrase on stdin
 - without sudo: `/usr/bin/systemctl is-active <unit>`, `/sbin/iwgetid -r`,
   `/usr/bin/nmcli -t ...`, `/usr/bin/xset ...` (`DISPLAY=:0`, the kiosk user's
   `XAUTHORITY`)
+
+A command that runs into its timeout gets SIGTERM (sudo relays it), 5 seconds
+to finish, then SIGKILL. apt is the exception: it has no timeout and the agent
+never signals it. Until it exits, further `apt.*` and `agent.update` requests
+are answered `busy`.

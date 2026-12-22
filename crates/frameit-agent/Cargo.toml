@@ -14,7 +14,7 @@ workspace = true
 frameit-proto = { path = "../frameit-proto" }
 clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
-nix = { version = "0.31.4", default-features = false, features = ["fs", "hostname", "net", "user"] }
+nix = { version = "0.31.4", default-features = false, features = ["fs", "hostname", "net", "signal", "user"] }
 rand = "0.10.5"
 # rustls on ring: ring's C builds with zig in the cross build, aws-lc-rs would
 # need cmake and nasm for every target. No OpenSSL or native-tls anywhere.
