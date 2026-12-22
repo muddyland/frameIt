@@ -673,12 +673,50 @@ async fn apt_streams_cancels_and_is_busy() {
     let rec = pi.log.take();
     assert_eq!(
         rec[0].argv,
-        ["/usr/bin/sudo", "-n", "/usr/bin/apt-get", "upgrade", "-y"]
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/apt-get",
+            "-o",
+            "Dpkg::Options::=--force-confdef",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+            "upgrade",
+            "-y"
+        ]
     );
     assert_eq!(
         rec[0].env,
         vec![("DEBIAN_FRONTEND".to_owned(), "noninteractive".to_owned())]
     );
+    pi.handle.abort();
+}
+
+#[tokio::test]
+async fn apt_keeps_its_slot_across_a_reconnect() {
+    let mut server = Server::start().await;
+    let pi = start_pi(&server).await;
+    let mut s = server.accept().await;
+    s.request("apt.update", json!({})).await;
+    assert_eq!(s.recv().await["type"], "stream");
+    drop(s);
+
+    // The fake apt runs for a second; the reconnect takes at most 50 ms.
+    let mut s = server.accept().await;
+    let r = s.call("apt.upgrade", json!({})).await;
+    assert_eq!(r["error"]["code"], "busy", "{r}");
+    assert_eq!(pi.log.take().len(), 1, "the second apt never ran");
+
+    // Free once the first has exited.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        s.request("apt.upgrade", json!({})).await;
+        if s.recv().await["type"] == "stream" {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "still busy");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     pi.handle.abort();
 }
 
