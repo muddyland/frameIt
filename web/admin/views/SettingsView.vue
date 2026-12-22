@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeRouteLeave } from 'vue-router';
 
 import { api } from '../api/client';
 import type { ApiToken, CreatedApiToken, Settings } from '../api/types';
@@ -12,6 +13,7 @@ import UiField from '../components/ui/UiField.vue';
 import UiModal from '../components/ui/UiModal.vue';
 import UiToggle from '../components/ui/UiToggle.vue';
 import { useConfirmStore } from '../stores/confirm';
+import { useSessionStore } from '../stores/session';
 import { useToastStore } from '../stores/toasts';
 
 const ROTATIONS = [
@@ -22,6 +24,7 @@ const ROTATIONS = [
 ];
 
 const confirm = useConfirmStore();
+const session = useSessionStore();
 const toasts = useToastStore();
 
 /** What GET /settings last answered; the PATCH is built against it. */
@@ -31,6 +34,8 @@ const baseline = ref<Settings | null>(null);
 const form = ref<SettingsForm>({
   interval: '',
   rotation: '0',
+  titleAbove: '',
+  titleBelow: '',
   titleAboveOptions: '',
   titleBelowOptions: '',
   poolOrder: 'random',
@@ -91,6 +96,38 @@ async function save() {
 }
 
 void load();
+
+/** True when the form differs from the last loaded settings. */
+function hasUnsavedChanges(): boolean {
+  // Signed out, the edits can't be saved any more; holding the page would only
+  // keep the user from the sign-in form.
+  if (!session.user || baseline.value === null) return false;
+  // `changesFrom` leaves out a value it can't parse (a cleared number field),
+  // so an invalid form counts as edited too: the server's row is always valid.
+  return (
+    Object.keys(changesFrom(form.value, baseline.value)).length > 0
+    || Object.keys(validateForm(form.value)).length > 0
+  );
+}
+
+// The legacy page warned before leaving with unsaved edits; the port had
+// dropped that. Both warnings are back: the router guard for in-app
+// navigation, and the browser's own prompt for a reload or a closed tab.
+onBeforeRouteLeave(() => {
+  if (!hasUnsavedChanges()) return true;
+  return window.confirm('You have unsaved settings changes. Leave without saving?');
+});
+
+function warnBeforeUnload(event: BeforeUnloadEvent) {
+  if (hasUnsavedChanges()) {
+    event.preventDefault();
+    // Browsers only show their prompt when returnValue is set.
+    event.returnValue = '';
+  }
+}
+
+onMounted(() => window.addEventListener('beforeunload', warnBeforeUnload));
+onBeforeUnmount(() => window.removeEventListener('beforeunload', warnBeforeUnload));
 
 // ── Now Playing token ──────────────────────────────────────────────────────
 // The server returns a generated token exactly once; it lives in this
@@ -160,6 +197,8 @@ async function loadTokens() {
 void loadTokens();
 
 async function createToken() {
+  // Enter in the name field and a click can overlap; never mint two tokens.
+  if (creating.value) return;
   const name = tokenName.value.trim();
   tokenNameError.value = '';
   if (name === '') {
@@ -280,8 +319,16 @@ const passwordOpen = ref(false);
           </template>
         </UiField>
         <UiField
+          v-model="form.titleAbove"
+          label="Single title above poster"
+          hint="Shown above the poster when the cycling list below is blank. Leave both blank to hide the banner."
+          maxlength="255"
+          :error="errors.titleAbove"
+          data-test="title-above-single"
+        />
+        <UiField
           label="Text above poster"
-          hint="One option per line; several lines are cycled randomly. Shown in the banner above the image. Leave blank to hide."
+          hint="One option per line; several lines are cycled randomly. Shown in the banner above the image. When the list is blank, the single title above poster is used instead."
           :error="errors.titleAboveOptions"
         >
           <template #default="{ id, describedby }">
@@ -297,8 +344,16 @@ const passwordOpen = ref(false);
           </template>
         </UiField>
         <UiField
+          v-model="form.titleBelow"
+          label="Single title below poster"
+          hint="Shown below the poster when the cycling list below is blank. Leave both blank to hide the banner."
+          maxlength="255"
+          :error="errors.titleBelow"
+          data-test="title-below-single"
+        />
+        <UiField
           label="Text below poster"
-          hint="One option per line; several lines are cycled randomly. Shown in the banner below the image. Leave blank to hide."
+          hint="One option per line; several lines are cycled randomly. Shown in the banner below the image. When the list is blank, the single title below poster is used instead."
           :error="errors.titleBelowOptions"
         >
           <template #default="{ id, describedby }">
@@ -520,6 +575,7 @@ const passwordOpen = ref(false);
             maxlength="64"
             :error="tokenNameError"
             data-test="token-name"
+            @keydown.enter.prevent="createToken"
           />
           <UiButton
             variant="primary"

@@ -1,14 +1,15 @@
 import { flushPromises, type DOMWrapper, type VueWrapper } from '@vue/test-utils';
+import type { Router } from 'vue-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ApiToken, Settings } from '../api/types';
 import { json, mountApp, resetClient, serve, SIGNED_IN, type Handler } from '../testing';
 
 const NOW = Date.parse('2026-12-22T08:00:00Z');
-// Distinctive on purpose: the page copy contains the literal "Bearer ***",
-// so a short placeholder would make the not-to-contain assertions match it.
-const NP_TOKEN = '***';
-const API_TOKEN = '***';
+// Two different, recognisable fakes that appear nowhere in the page copy, so
+// finding either one after its dialog closed means the page kept it.
+const NP_TOKEN = 'np-webhook-shown-once-1111';
+const API_TOKEN = 'api-admin-shown-once-2222';
 
 function settings(over: Partial<Settings> = {}): Settings {
   return {
@@ -50,6 +51,7 @@ const TOKENS: ApiToken[] = [
 ];
 
 let wrapper: VueWrapper;
+let router: Router;
 
 async function open(over: Record<string, Handler> = {}, current: Settings = settings()) {
   const calls = serve({
@@ -58,15 +60,47 @@ async function open(over: Record<string, Handler> = {}, current: Settings = sett
     'GET /api-tokens': () => json(TOKENS),
     ...over,
   });
-  wrapper = (await mountApp('/settings')).wrapper;
+  const app = await mountApp('/settings');
+  wrapper = app.wrapper;
+  router = app.router;
   return calls;
 }
 
-/** The dialog that is open right now; the page carries several closed ones. */
+/** The dialogs that are open right now; the page carries several closed ones. */
+function openDialogs(): DOMWrapper<HTMLDialogElement>[] {
+  return wrapper.findAll('dialog').filter((d) => (d.element as HTMLDialogElement).open);
+}
+
 function openDialog(): DOMWrapper<HTMLDialogElement> {
-  const dialog = wrapper.findAll('dialog').find((d) => (d.element as HTMLDialogElement).open);
+  const [dialog] = openDialogs();
   if (!dialog) throw new Error('no dialog is open');
   return dialog;
+}
+
+/** Every key and value the page persisted in either storage. */
+function storedText(): string {
+  const parts: string[] = [];
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    for (let i = 0; i < store.length; i += 1) {
+      const key = store.key(i);
+      if (key !== null) parts.push(key, store.getItem(key) ?? '');
+    }
+  }
+  return parts.join('\n');
+}
+
+/**
+ * A shown-once secret is forgotten when its dialog closes: no `secret-value`
+ * left in the DOM, no dialog open, and the value in neither storage nor the
+ * route — the description claims none of those ever sees it. `wrapper.text()`
+ * proves nothing here: the token is an input's `value`, which text() never
+ * includes, so a `not.toContain` on it cannot fail.
+ */
+function expectForgotten(token: string) {
+  expect(wrapper.find('[data-test="secret-value"]').exists()).toBe(false);
+  expect(openDialogs()).toHaveLength(0);
+  expect(storedText()).not.toContain(token);
+  expect(router.currentRoute.value.fullPath).not.toContain(token);
 }
 
 const value = (sel: string) => (wrapper.get(sel).element as HTMLInputElement | HTMLTextAreaElement).value;
@@ -103,6 +137,20 @@ describe('settings page', () => {
     expect(rows[0].text()).toContain('fit_ha1234…');
     expect(rows[0].text()).toContain('last used 30m ago');
     expect(rows[1].text()).toContain('never used');
+  });
+
+  it('shows the single titles and saves them trimmed when changed', async () => {
+    const calls = await open(
+      { 'PATCH /settings': () => json(settings({ default_title_above: 'In Cinemas' })) },
+      settings({ default_title_above: 'Now Playing' }),
+    );
+    expect(value('[data-test="title-above-single"]')).toBe('Now Playing');
+    await wrapper.get('[data-test="title-above-single"]').setValue('  In Cinemas  ');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    const patch = calls.find((c) => c.method === 'PATCH');
+    expect(patch?.body).toEqual({ default_title_above: 'In Cinemas' });
+    expect(value('[data-test="title-above-single"]')).toBe('In Cinemas');
   });
 
   it('says when a token is already set', async () => {
@@ -189,7 +237,7 @@ describe('settings page', () => {
 
     await secret.get('[data-test="secret-done"]').trigger('click');
     await flushPromises();
-    expect(wrapper.text()).not.toContain(NP_TOKEN);
+    expectForgotten(NP_TOKEN);
   });
 
   it('leaves the token alone when the confirmation is cancelled', async () => {
@@ -201,7 +249,9 @@ describe('settings page', () => {
     await cancel?.trigger('click');
     await flushPromises();
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
-    expect(wrapper.text()).not.toContain(NP_TOKEN);
+    // The token was never generated: nothing to forget, and no dialog left.
+    expect(wrapper.find('[data-test="secret-value"]').exists()).toBe(false);
+    expect(openDialogs()).toHaveLength(0);
   });
 
   it('creates an API token, shows it once, and clears the name', async () => {
@@ -240,7 +290,55 @@ describe('settings page', () => {
 
     await secret.get('[data-test="secret-done"]').trigger('click');
     await flushPromises();
-    expect(wrapper.text()).not.toContain(API_TOKEN);
+    expectForgotten(API_TOKEN);
+  });
+
+  it('creates the token on Enter in the name field instead of saving the settings', async () => {
+    const calls = await open({
+      'POST /api-tokens': (call) =>
+        json(
+          {
+            id: 3,
+            name: (call.body as { name: string }).name,
+            prefix: 'fit_new123',
+            created_at: '2026-12-22T08:00:00Z',
+            last_used_at: null,
+            token: API_TOKEN,
+          },
+          201,
+        ),
+    });
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    await wrapper.get('[data-test="token-name"]').setValue('CI script');
+    // A real keypress event, so the test can check the default was prevented:
+    // that is what stops the form's implicit submission to "Save settings".
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    wrapper.get('[data-test="token-name"]').element.dispatchEvent(enter);
+    await flushPromises();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/api-tokens')).toBe(true);
+    // …so the edited interval is not saved along the way.
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('ignores a second Enter while a token is being created', async () => {
+    let release: ((response: Response) => void) | undefined;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const calls = await open({ 'POST /api-tokens': () => gate });
+    await wrapper.get('[data-test="token-name"]').setValue('CI script');
+    const name = wrapper.get('[data-test="token-name"]');
+    await name.trigger('keydown', { key: 'Enter' });
+    await name.trigger('keydown', { key: 'Enter' });
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    release?.(
+      json(
+        { id: 3, name: 'CI script', prefix: 'fit_new123', created_at: '2026-12-22T08:00:00Z', last_used_at: null, token: API_TOKEN },
+        201,
+      ),
+    );
+    await flushPromises();
   });
 
   it('revokes an API token after confirming', async () => {
@@ -258,6 +356,72 @@ describe('settings page', () => {
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api-tokens/2')).toBe(true);
     expect(wrapper.findAll('[data-test="token-row"]')).toHaveLength(1);
     expect(wrapper.text()).toContain('Token revoked.');
+  });
+
+  it('warns before leaving the page with unsaved changes', async () => {
+    await open();
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    const dirty = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
+  });
+
+  it('warns for an edit too broken to be part of the PATCH', async () => {
+    await open();
+    // A cleared number field is left out of `changesFrom`, but it is still an edit.
+    await wrapper.get('[data-test="interval"]').setValue('');
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('does not warn when there is nothing unsaved', async () => {
+    await open({ 'PATCH /settings': () => json(settings({ default_interval_seconds: 600 })) });
+    const clean = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    const afterSave = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(afterSave);
+    expect(afterSave.defaultPrevented).toBe(false);
+  });
+
+  it('asks before navigating away with unsaved changes', async () => {
+    await open();
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    // happy-dom ships no window.confirm; the guard calls it, so stand in for
+    // it on the same window object the component sees.
+    const confirmSpy = vi.fn(() => false);
+    const originalConfirm = window.confirm;
+    window.confirm = confirmSpy;
+    try {
+      await router.push('/posters');
+      expect(router.currentRoute.value.path).toBe('/settings');
+      confirmSpy.mockReturnValue(true);
+      await router.push('/posters');
+      expect(router.currentRoute.value.path).toBe('/posters');
+    } finally {
+      window.confirm = originalConfirm;
+    }
+  });
+
+  it('does not hold a signed-out user on the page over unsaved changes', async () => {
+    await open({ 'PATCH /settings': () => json({ detail: 'not signed in' }, 401) });
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    const confirmSpy = vi.fn(() => false);
+    const originalConfirm = window.confirm;
+    window.confirm = confirmSpy;
+    try {
+      // The 401 expires the session and the client sends the user to sign in.
+      await wrapper.get('[data-test="save"]').trigger('click');
+      await flushPromises();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(router.currentRoute.value.path).toBe('/login');
+    } finally {
+      window.confirm = originalConfirm;
+    }
   });
 
   it('reuses the shared form for the password', async () => {

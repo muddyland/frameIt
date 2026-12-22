@@ -29,6 +29,8 @@ function form(over: Partial<SettingsForm> = {}): SettingsForm {
   return {
     interval: '300',
     rotation: '0',
+    titleAbove: '',
+    titleBelow: '',
     titleAboveOptions: 'Now Playing',
     titleBelowOptions: '',
     poolOrder: 'random',
@@ -48,6 +50,12 @@ describe('formFrom', () => {
       customWeight: true,
       weight: '40',
       retention: '30',
+    });
+    expect(
+      formFrom(settings({ default_title_above: 'Now Playing', default_title_below: 'Cinema Classics' })),
+    ).toMatchObject({
+      titleAbove: 'Now Playing',
+      titleBelow: 'Cinema Classics',
     });
   });
 });
@@ -76,6 +84,16 @@ describe('validateForm', () => {
   it('holds the text options to 4000 characters', () => {
     expect(validateForm(form({ titleAboveOptions: 'x'.repeat(4001) }))).toHaveProperty('titleAboveOptions');
     expect(validateForm(form({ titleBelowOptions: 'x'.repeat(4000) })).titleBelowOptions).toBeUndefined();
+  });
+
+  it('holds the single titles to 255 characters, like FIELDS does', () => {
+    const tooLong = 'x'.repeat(256);
+    expect(validateForm(form({ titleAbove: tooLong }))).toHaveProperty('titleAbove');
+    expect(validateForm(form({ titleBelow: tooLong }))).toHaveProperty('titleBelow');
+    expect(validateForm(form({ titleAbove: 'x'.repeat(255) })).titleAbove).toBeUndefined();
+    expect(validateForm(form({ titleBelow: 'x'.repeat(255) })).titleBelow).toBeUndefined();
+    // The server trims before counting, so padding around a valid title is fine.
+    expect(validateForm(form({ titleAbove: `  ${'x'.repeat(255)}  ` })).titleAbove).toBeUndefined();
   });
 
   it('holds the trailer mix to 0..100, and only while it is custom', () => {
@@ -117,6 +135,16 @@ describe('changesFrom', () => {
     expect(cleared).toEqual({ default_title_below_options: null });
     const added = changesFrom(form({ titleBelowOptions: 'Cinema Classics' }), settings());
     expect(added).toEqual({ default_title_below_options: 'Cinema Classics' });
+  });
+
+  it('sends the single titles trimmed, and null for empty', () => {
+    // Unchanged, and a whitespace-only edit of an already-empty field: no PATCH.
+    expect(changesFrom(form({ titleAbove: 'Now Playing' }), settings({ default_title_above: 'Now Playing' }))).toEqual({});
+    expect(changesFrom(form({ titleBelow: '   ' }), settings({ default_title_below: '' }))).toEqual({});
+    const cleared = changesFrom(form({ titleAbove: '' }), settings({ default_title_above: 'Now Playing' }));
+    expect(cleared).toEqual({ default_title_above: null });
+    const added = changesFrom(form({ titleBelow: '  Cinema Classics  ' }), settings());
+    expect(added).toEqual({ default_title_below: 'Cinema Classics' });
   });
 
   it('treats whitespace in an empty field as no change', () => {

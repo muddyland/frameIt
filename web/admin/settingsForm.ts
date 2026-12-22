@@ -21,6 +21,9 @@ import type { Settings } from './api/types';
 export interface SettingsForm {
   interval: Num;
   rotation: string;
+  /** Single fallback title, used when the options list below is blank. */
+  titleAbove: string;
+  titleBelow: string;
   titleAboveOptions: string;
   titleBelowOptions: string;
   poolOrder: 'random' | 'sequential';
@@ -39,6 +42,7 @@ export type SettingsErrors = Partial<Record<keyof SettingsForm, string>>;
 /** The server's bounds, from `FIELDS` in settings.rs. */
 const LIMITS = {
   interval: { min: 10, max: 86_400 },
+  titleMax: 255,
   optionsMax: 4000,
   weight: { min: 0, max: 100 },
   refresh: { min: 5, max: 3600 },
@@ -54,6 +58,8 @@ export function formFrom(s: Settings): SettingsForm {
   return {
     interval: String(s.default_interval_seconds),
     rotation: String(s.default_rotation),
+    titleAbove: s.default_title_above,
+    titleBelow: s.default_title_below,
     titleAboveOptions: s.default_title_above_options,
     titleBelowOptions: s.default_title_below_options,
     poolOrder: s.pool_order,
@@ -98,6 +104,14 @@ export function validateForm(f: SettingsForm): SettingsErrors {
     errors.rotation = 'Pick a rotation.';
 
   for (const [key, value] of [
+    ['titleAbove', f.titleAbove],
+    ['titleBelow', f.titleBelow],
+  ] as const) {
+    if (value.trim().length > LIMITS.titleMax)
+      errors[key] = `Title must be at most ${LIMITS.titleMax} characters.`;
+  }
+
+  for (const [key, value] of [
     ['titleAboveOptions', f.titleAboveOptions],
     ['titleBelowOptions', f.titleBelowOptions],
   ] as const) {
@@ -135,7 +149,7 @@ export function validateForm(f: SettingsForm): SettingsErrors {
 /**
  * The PATCH body: only the fields that differ from `before`, with the server's
  * key names. Text is compared and sent trimmed, the way the server stores it;
- * empty options and an empty retention become null.
+ * empty text fields and an empty retention become null.
  */
 export function changesFrom(f: SettingsForm, before: Settings): Record<string, unknown> {
   const changes: Record<string, unknown> = {};
@@ -153,6 +167,18 @@ export function changesFrom(f: SettingsForm, before: Settings): Record<string, u
   // the two as the same value: a whitespace-only edit of an empty field is no
   // change, not a null PATCH.
   const sameText = (a: string, b: string) => (a === '' ? null : a) === (b === '' ? null : b);
+
+  // The single titles are the fallback for the options lists: `_pick_banner`
+  // serves the list when it has options and the single title when it does not,
+  // so clearing a list without being able to clear the title leaves a banner
+  // nobody can remove. Same trim-and-null rules as `text_or_null` server-side.
+  const aboveTitle = f.titleAbove.trim();
+  if (!sameText(before.default_title_above, aboveTitle))
+    changes['default_title_above'] = aboveTitle === '' ? null : aboveTitle;
+  const belowTitle = f.titleBelow.trim();
+  if (!sameText(before.default_title_below, belowTitle))
+    changes['default_title_below'] = belowTitle === '' ? null : belowTitle;
+
   const above = f.titleAboveOptions.trim();
   if (!sameText(before.default_title_above_options, above))
     changes['default_title_above_options'] = above === '' ? null : above;
