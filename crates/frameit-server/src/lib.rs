@@ -5,22 +5,37 @@
 //! `tower::ServiceExt::oneshot`, no socket needed.
 #![forbid(unsafe_code)]
 
+pub mod api_tokens;
 pub mod assets;
+pub mod auth;
 pub mod config;
+pub mod db;
+pub mod error;
 pub mod healthcheck;
+pub mod net;
+pub mod password;
+pub mod routes;
+pub mod security;
+pub mod session;
+pub mod settings;
+pub mod state;
+pub mod throttle;
+pub mod time;
 mod web;
 
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
+    extract::State,
     http::StatusCode,
-    response::{IntoResponse, Redirect},
+    middleware,
+    response::{IntoResponse, Redirect, Response},
     routing::get,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::assets::AssetSource;
+pub use crate::state::AppState;
 
 /// Version of the HTTP API. The Home Assistant integration reads it from
 /// `/api/healthz` to tell a v2 server from a legacy one.
@@ -35,35 +50,42 @@ pub fn version() -> String {
     format!("{}+{sha}", env!("CARGO_PKG_VERSION"))
 }
 
-/// The router with the web build that was embedded at compile time.
-pub fn app() -> Router {
-    router(Arc::new(assets::Embedded))
+/// The state for `config` with the web build embedded at compile time.
+pub async fn app_state(config: config::Config) -> Result<AppState, sqlx::Error> {
+    AppState::new(config, Arc::new(assets::Embedded)).await
 }
 
-/// The router serving `assets` as the web UI. Tests pass an in-memory source.
-pub fn router(assets: Arc<dyn AssetSource>) -> Router {
-    let api = Router::new()
-        .route("/healthz", get(healthz))
-        // Unknown API paths get a JSON 404, never the SPA's index.html: a
-        // client calling a misspelled endpoint must not see a 200 with HTML.
-        .fallback(api_not_found);
-
+/// The whole application: `/api`, the two web apps, and the security headers
+/// on every response, fallbacks included.
+pub fn router(state: AppState) -> Router {
+    let force_https = state.config.force_https;
     Router::new()
-        .nest("/api", api)
+        .nest("/api", routes::api(state.clone()))
         .route("/", get(|| async { Redirect::temporary("/admin/") }))
-        .merge(web::routes(assets))
+        .merge(web::routes(state.assets.clone()))
         .fallback(not_found)
+        // Outermost, after every route and the fallback, so nothing escapes it.
+        .layer(middleware::from_fn_with_state(
+            force_https,
+            security::headers,
+        ))
 }
 
-async fn healthz() -> Json<Value> {
-    Json(json!({ "ok": true, "api": API_VERSION, "version": version() }))
-}
-
-async fn api_not_found() -> impl IntoResponse {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "detail": "not found" })),
-    )
+/// `GET /api/healthz`: liveness, including that the database answers.
+pub async fn healthz(State(state): State<AppState>) -> Response {
+    match sqlx::query("SELECT 1").execute(&state.db.read).await {
+        Ok(_) => {
+            Json(json!({ "ok": true, "api": API_VERSION, "version": version() })).into_response()
+        }
+        Err(e) => {
+            tracing::error!("[health] database check failed: {e}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "ok": false, "api": API_VERSION, "detail": "database unavailable" })),
+            )
+                .into_response()
+        }
+    }
 }
 
 async fn not_found() -> impl IntoResponse {

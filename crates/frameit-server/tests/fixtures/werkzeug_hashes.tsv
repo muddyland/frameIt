@@ -1,0 +1,19 @@
+# Admin password hashes made by real werkzeug (3.1.8, the version in
+# requirements.lock), one per line: <password> TAB <hash>.
+# tests/legacy_hashes.rs checks each verifies, a wrong password doesn't, and
+# a login with one rehashes it to argon2id.
+#
+# Generated with:
+#   pip install --target /tmp/w Werkzeug==3.1.8
+#   PYTHONPATH=/tmp/w python -c "
+#   from werkzeug.security import generate_password_hash as g
+#   for pw, m in [('correct horse battery', 'scrypt'), ('correct horse battery', 'scrypt:16384:8:1'),
+#                 ('correct horse battery', 'pbkdf2:sha256'), ('correct horse battery', 'pbkdf2:sha512:600000'),
+#                 ('pässwörd ünïcode', 'pbkdf2:sha256:1000'), ('pässwörd ünïcode', 'scrypt:1024:8:1')]:
+#       print(pw, g(pw, m), sep=chr(9))"
+correct horse battery	scrypt:32768:8:1$tW833IHfFRhf8JZM$2923fccf1b42ba0cc5d309a3d423c0bc8da6b5bc1a05ace840316c3526d673e97df3a642c5599eb44f42aed6107336c406b1bb2086e06aa335d798c378af0510
+correct horse battery	scrypt:16384:8:1$BFCWYIPDpsX8O1tf$eecdd239e48b91ff56b1dcef0f02690138f1d0227c757eed0b749c6021dc425d3d1381fef99067049cb204a5b9602e00012403f7237469b027a1d4c33c330fc2
+correct horse battery	pbkdf2:sha256:1000000$1iiIA6Du8a4Hk2l7$fa3b603ba44349df05ac8bf1387fc1900b14a431a6f5bcb5c080a304ea197aea
+correct horse battery	pbkdf2:sha512:600000$cVCrXHmFeG2iwuBX$d607a6c357bb0db92bfb84756672be9ef49f4979c634a6dd374c666ad529a4eeae91fd3f5ae81b1d540edbf116ab5d90b71a602798263d677c3b44881a91dbbb
+pässwörd ünïcode	pbkdf2:sha256:1000$ro9vmcgQnEwe35NV$e52ace63201a271f0f18371fc7b3589cde5041a22f332cb6b80ccab791b54846
+pässwörd ünïcode	scrypt:1024:8:1$wnFQytBOQ9s5LSh1$8ac87fc0b868595d6533bb8f84d47eb526397635206c0c7e2adeb75facbb34ec2d733edd2ba19c4c46502489097cc4f9e3edef8fd94f4bb851a72ff34caff7ec

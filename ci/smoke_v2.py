@@ -5,6 +5,7 @@ Uses only the image's own Python: the hardened runtime has no shell or curl.
 
 import json
 import os
+import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -56,4 +57,27 @@ run = subprocess.run(
 )
 assert run.returncode == 1 and "not enrolled" in run.stderr, (run.returncode, run.stderr)
 print("agent run without state: exit 1, not enrolled")
+
+# Security headers (#18) on the real build: the embedded index must work under
+# the CSP, so the policy must not need 'unsafe-inline', and only the kiosk may
+# load YouTube.
+with urllib.request.urlopen(BASE + "/admin/", timeout=4) as resp:
+    h = resp.headers
+    csp = h.get("Content-Security-Policy", "")
+    assert h.get("X-Content-Type-Options") == "nosniff", dict(h)
+    assert h.get("X-Frame-Options") == "SAMEORIGIN", dict(h)
+    assert h.get("Referrer-Policy") == "same-origin", dict(h)
+    assert "frame-ancestors 'self'" in csp and "unsafe-inline" not in csp, csp
+    assert "youtube" not in csp, csp
+    html = resp.read().decode()
+inline = [t for t in re.findall(r"<script\b[^>]*>", html, re.I) if "src=" not in t]
+assert not inline, f"inline script in admin/index.html: {inline}"
+with urllib.request.urlopen(BASE + "/kiosk/", timeout=4) as resp:
+    assert "https://www.youtube.com" in resp.headers.get("Content-Security-Policy", "")
+print("/admin/ CSP:", csp)
+
+# First run: no admin yet, and the API answers JSON.
+status, ctype, body = get("/api/auth/session")
+session = json.loads(body)
+assert status == 200 and session["setup_required"] is True, session
 print("smoke ok")

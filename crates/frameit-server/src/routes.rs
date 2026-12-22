@@ -1,0 +1,107 @@
+//! The one list of `/api` routes.
+//!
+//! Every API route is registered here, and only here, with its access level.
+//! `Access::Admin` handlers take the [`crate::auth::Admin`] extractor as their
+//! first argument. The integration test `route_coverage` walks [`api`] and
+//! sends each `Admin` route an unauthenticated request, which must come back
+//! 401 before its path or body is looked at; and it checks that every
+//! `Access::Public` route is on its explicit allowlist (the Auth section of
+//! Contract 2: healthz, auth/session, auth/setup, auth/login, agents/enroll,
+//! agents/ws, agents/releases/*, kiosk/*, now-playing). Making a new route
+//! public therefore means changing that test too, which a reviewer sees.
+
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    http::Method,
+    routing::{MethodRouter, delete, get, patch, post},
+};
+
+use crate::error::{api_method_not_allowed, api_not_found};
+use crate::state::AppState;
+use crate::{api_tokens, auth, healthz, settings};
+
+/// Largest JSON body the API reads. Upload routes (#7) raise it per route to
+/// `MAX_UPLOAD_MB`; nothing else needs more than a few KiB.
+pub const API_BODY_LIMIT: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// No admin credential. Must be on the allowlist in `route_coverage`.
+    Public,
+    /// The handler takes `Admin` first.
+    Admin,
+}
+
+pub struct ApiRoute {
+    /// Relative to `/api`, in axum syntax (`/api-tokens/{id}`).
+    pub path: &'static str,
+    pub method: Method,
+    pub access: Access,
+    pub handler: MethodRouter<AppState>,
+}
+
+fn r(
+    path: &'static str,
+    method: Method,
+    access: Access,
+    handler: MethodRouter<AppState>,
+) -> ApiRoute {
+    ApiRoute {
+        path,
+        method,
+        access,
+        handler,
+    }
+}
+
+/// Every `/api` route. Keep one method per entry, so the coverage test can
+/// call each one.
+pub fn api_routes() -> Vec<ApiRoute> {
+    use Access::{Admin, Public};
+    vec![
+        r("/healthz", Method::GET, Public, get(healthz)),
+        // auth
+        r("/auth/session", Method::GET, Public, get(auth::get_session)),
+        r("/auth/setup", Method::POST, Public, post(auth::setup)),
+        r("/auth/login", Method::POST, Public, post(auth::login)),
+        r("/auth/logout", Method::POST, Admin, post(auth::logout)),
+        r(
+            "/auth/password",
+            Method::POST,
+            Admin,
+            post(auth::change_password),
+        ),
+        // API tokens
+        r("/api-tokens", Method::GET, Admin, get(api_tokens::list)),
+        r("/api-tokens", Method::POST, Admin, post(api_tokens::create)),
+        r(
+            "/api-tokens/{id}",
+            Method::DELETE,
+            Admin,
+            delete(api_tokens::delete),
+        ),
+        // settings
+        r("/settings", Method::GET, Admin, get(settings::get)),
+        r("/settings", Method::PATCH, Admin, patch(settings::patch)),
+        r(
+            "/settings/now-playing-token",
+            Method::POST,
+            Admin,
+            post(settings::regenerate_now_playing_token),
+        ),
+    ]
+}
+
+/// The `/api` router built from [`api_routes`], to be nested at `/api`.
+pub fn api(state: AppState) -> Router {
+    let mut router = Router::new();
+    for route in api_routes() {
+        router = router.route(route.path, route.handler);
+    }
+    router
+        .fallback(api_not_found)
+        .method_not_allowed_fallback(api_method_not_allowed)
+        .layer(DefaultBodyLimit::max(API_BODY_LIMIT))
+        .with_state(state)
+}

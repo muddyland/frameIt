@@ -1,0 +1,52 @@
+//! Shared application state.
+
+use std::sync::Arc;
+
+use tokio::sync::Semaphore;
+
+use crate::assets::AssetSource;
+use crate::config::Config;
+use crate::db::{DB_FILE, Db};
+use crate::session::Keys;
+use crate::throttle::LoginThrottle;
+
+/// How many password hashes may run at once. argon2id with the defaults
+/// takes 19 MiB and tens of milliseconds per hash; without a cap, a burst of
+/// login attempts could tie up every core and a lot of memory.
+pub const HASH_SLOTS: usize = 4;
+
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+pub struct Inner {
+    pub db: Db,
+    pub config: Config,
+    pub keys: Keys,
+    pub throttle: LoginThrottle,
+    pub hash_slots: Semaphore,
+    pub assets: Arc<dyn AssetSource>,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl AppState {
+    /// Opens the database in `config.data_dir` (running migrations) and
+    /// builds the state.
+    pub async fn new(config: Config, assets: Arc<dyn AssetSource>) -> Result<Self, sqlx::Error> {
+        let db = Db::open(&config.data_dir.join(DB_FILE)).await?;
+        let keys = Keys::new(&config.secret_key);
+        Ok(Self(Arc::new(Inner {
+            db,
+            config,
+            keys,
+            throttle: LoginThrottle::default(),
+            hash_slots: Semaphore::new(HASH_SLOTS),
+            assets,
+        })))
+    }
+}

@@ -1,35 +1,23 @@
-//! The router end to end: healthz, the root redirect, and static serving with
-//! the admin SPA's history fallback.
+//! The router end to end: healthz, the root redirect, static serving with
+//! the admin SPA's history fallback, and the security headers on every kind
+//! of response.
 
-use std::sync::Arc;
+mod common;
+
 use std::time::Duration;
 
-use axum::{
-    body::Body,
-    http::{Request, StatusCode, header},
+use axum::http::{StatusCode, header};
+use common::TestServer;
+use frameit_server::{
+    API_VERSION, healthcheck,
+    security::{DEFAULT_CSP, HSTS, KIOSK_CSP},
+    version,
 };
-use frameit_server::{API_VERSION, assets::Memory, healthcheck, router, version};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
-
-fn assets() -> Memory {
-    Memory::default()
-        .with("admin/index.html", "<!doctype html><title>admin</title>")
-        .with("admin/assets/app-1a2b.js", "console.log('admin')")
-        .with("kiosk/index.html", "<!doctype html><title>kiosk</title>")
-        .with("kiosk/assets/kiosk-3c4d.css", "body{}")
-}
 
 async fn get(uri: &str) -> (StatusCode, axum::http::HeaderMap, String) {
-    let app = router(Arc::new(assets()));
-    let resp = app
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, String::from_utf8_lossy(&body).into_owned())
+    let s = TestServer::new().await;
+    let r = s.get(uri).await;
+    (r.status, r.headers, r.body)
 }
 
 #[tokio::test]
@@ -101,7 +89,6 @@ async fn admin_index_and_assets() {
             .unwrap()
             .contains("immutable")
     );
-    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
 }
 
 #[tokio::test]
@@ -162,10 +149,10 @@ async fn unknown_top_level_path_is_404() {
 async fn healthcheck_subcommand_logic_against_a_live_server() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let server = TestServer::new().await;
+    let app = server.app.clone();
     tokio::spawn(async move {
-        axum::serve(listener, router(Arc::new(assets())))
-            .await
-            .unwrap();
+        axum::serve(listener, app).await.unwrap();
     });
     let ok = tokio::task::spawn_blocking(move || {
         healthcheck::check(healthcheck::target(addr), Duration::from_secs(4))
@@ -173,6 +160,7 @@ async fn healthcheck_subcommand_logic_against_a_live_server() {
     .await
     .unwrap();
     assert_eq!(ok, Ok(()));
+    drop(server);
 }
 
 #[tokio::test]
@@ -186,4 +174,118 @@ async fn healthcheck_fails_when_nothing_listens() {
         .await
         .unwrap();
     assert!(res.is_err());
+}
+
+// ── Security headers (#18) ─────────────────────────────────────────────────
+
+/// One path per kind of response: API, API 404, redirect, SPA index, SPA
+/// history fallback, hashed asset, kiosk page, top-level 404.
+const HEADER_PATHS: &[&str] = &[
+    "/api/healthz",
+    "/api/nope",
+    "/",
+    "/admin/",
+    "/admin/frames/7",
+    "/admin/assets/app-1a2b.js",
+    "/kiosk/",
+    "/nope",
+];
+
+#[tokio::test]
+async fn every_response_carries_the_security_headers() {
+    let s = TestServer::new().await;
+    for uri in HEADER_PATHS {
+        let r = s.get(uri).await;
+        let h = |n: header::HeaderName| {
+            r.headers
+                .get(&n)
+                .unwrap_or_else(|| panic!("{uri}: no {n}"))
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(h(header::X_CONTENT_TYPE_OPTIONS), "nosniff", "{uri}");
+        assert_eq!(h(header::REFERRER_POLICY), "same-origin", "{uri}");
+        assert_eq!(h(header::X_FRAME_OPTIONS), "SAMEORIGIN", "{uri}");
+        let csp = h(header::CONTENT_SECURITY_POLICY);
+        let want = if uri.starts_with("/kiosk/") {
+            KIOSK_CSP
+        } else {
+            DEFAULT_CSP
+        };
+        assert_eq!(csp, want, "{uri}");
+        assert!(
+            r.headers.get(header::STRICT_TRANSPORT_SECURITY).is_none(),
+            "{uri}: HSTS without FORCE_HTTPS"
+        );
+    }
+}
+
+#[tokio::test]
+async fn hsts_only_with_force_https() {
+    let s = TestServer::with_env(&[("FORCE_HTTPS", "1")]).await;
+    for uri in HEADER_PATHS {
+        let r = s.get(uri).await;
+        assert_eq!(r.headers[header::STRICT_TRANSPORT_SECURITY], HSTS, "{uri}");
+    }
+}
+
+#[test]
+fn the_policies_themselves() {
+    for (name, csp) in [("default", DEFAULT_CSP), ("kiosk", KIOSK_CSP)] {
+        assert!(!csp.contains("unsafe-inline"), "{name}: unsafe-inline");
+        assert!(!csp.contains("unsafe-eval"), "{name}: unsafe-eval");
+        assert!(csp.contains("frame-ancestors 'self'"), "{name}");
+        assert!(csp.contains("object-src 'none'"), "{name}");
+        assert!(csp.contains("base-uri 'self'"), "{name}");
+        assert!(csp.contains("form-action 'self'"), "{name}");
+        let script = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src"))
+            .unwrap();
+        assert!(!script.contains("unsafe-inline"), "{name}: {script}");
+    }
+    assert!(!DEFAULT_CSP.contains("youtube.com"));
+    assert!(DEFAULT_CSP.contains("frame-src 'none'"));
+    assert!(KIOSK_CSP.contains("script-src 'self' https://www.youtube.com https://s.ytimg.com"));
+    assert!(
+        KIOSK_CSP.contains("frame-src https://www.youtube.com https://www.youtube-nocookie.com")
+    );
+}
+
+#[tokio::test]
+async fn only_the_kiosk_allows_youtube() {
+    let s = TestServer::new().await;
+    for uri in [
+        "/kiosk/",
+        "/kiosk/assets/kiosk-3c4d.css",
+        "/kiosk/elsewhere",
+    ] {
+        let csp = s.get(uri).await.headers[header::CONTENT_SECURITY_POLICY].clone();
+        assert!(csp.to_str().unwrap().contains("www.youtube.com"), "{uri}");
+    }
+    // Not a prefix match on "/kiosk": the redirect and look-alikes get the
+    // default policy.
+    for uri in ["/kiosk", "/kioskx/", "/admin/", "/api/healthz"] {
+        let csp = s.get(uri).await.headers[header::CONTENT_SECURITY_POLICY].clone();
+        assert!(!csp.to_str().unwrap().contains("youtube"), "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn api_responses_are_not_cached() {
+    let s = TestServer::new().await;
+    for uri in ["/api/healthz", "/api/nope", "/api/auth/session"] {
+        assert_eq!(
+            s.get(uri).await.headers[header::CACHE_CONTROL],
+            "no-store",
+            "{uri}"
+        );
+    }
+    // The SPA keeps its own caching rules.
+    assert_eq!(
+        s.get("/admin/").await.headers[header::CACHE_CONTROL],
+        "no-cache"
+    );
 }
