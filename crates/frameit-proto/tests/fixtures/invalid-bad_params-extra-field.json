@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": "6f1c2c1e-8a4b-4d2e-9c1a-3b5d7e9f0a12",
+  "method": "system.info",
+  "params": {
+    "verbose": true
+  }
+}

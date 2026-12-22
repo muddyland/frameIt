@@ -1,0 +1,6 @@
+{
+  "type": "welcome",
+  "frame_id": 7,
+  "kiosk_url": "https://frames.example/kiosk/?frame=7#t=0123456789abcdef0123456789abcdef",
+  "heartbeat_seconds": 30
+}

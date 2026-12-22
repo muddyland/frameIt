@@ -5,6 +5,7 @@ Uses only the image's own Python: the hardened runtime has no shell or curl.
 
 import json
 import os
+import subprocess
 import urllib.error
 import urllib.request
 
@@ -36,4 +37,23 @@ try:
     raise AssertionError("missing asset answered 200")
 except urllib.error.HTTPError as e:
     assert e.code == 404, e.code
+
+# The bundled amd64 agent (the image is amd64, so it runs here without qemu)
+# prints exactly the VERSION the server publishes: Dockerfile.v2 writes that
+# file from the same crate version and agent sha the binary is built with.
+AGENT_DIR = "/app/agent-bin"
+with open(f"{AGENT_DIR}/VERSION", encoding="utf-8") as f:
+    expected = f.read().strip()
+agent = f"{AGENT_DIR}/frameit-agent-linux-amd64"
+out = subprocess.run([agent, "version"], capture_output=True, text=True, check=True, timeout=10)
+assert out.stdout.strip() == expected, (out.stdout, expected)
+print("agent version:", out.stdout.strip(), "== VERSION")
+# The real agent, not a stub: `run` without a state file refuses with the
+# enroll hint and exits 1, before any network access.
+run = subprocess.run(
+    [agent, "run", "--config-dir", "/tmp/fa-etc", "--state-dir", "/tmp/fa-state"],
+    capture_output=True, text=True, timeout=10, check=False,
+)
+assert run.returncode == 1 and "not enrolled" in run.stderr, (run.returncode, run.stderr)
+print("agent run without state: exit 1, not enrolled")
 print("smoke ok")

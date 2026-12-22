@@ -9,3 +9,35 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+frameit-proto = { path = "../frameit-proto" }
+clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+nix = { version = "0.31.4", default-features = false, features = ["fs", "hostname", "net", "user"] }
+rand = "0.10.5"
+# rustls on ring: ring's C builds with zig in the cross build, aws-lc-rs would
+# need cmake and nasm for every target. No OpenSSL or native-tls anywhere.
+# reqwest 0.12, not 0.13: 0.13's rustls feature always pulls the platform
+# verifier (and with it the system trust store); 0.12 takes the one
+# preconfigured rustls config the WebSocket uses too.
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-manual-roots-no-provider", "json", "stream"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+toml = { version = "0.9.8", default-features = false, features = ["std", "serde", "parse"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots = "1.0.12"
+
+[dev-dependencies]
+axum = { workspace = true, features = ["ws"] }
+rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "ring", "pem"] }
+tempfile = "3.27.0"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
