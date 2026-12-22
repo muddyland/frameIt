@@ -23,6 +23,8 @@ export default defineConfig(({ mode }) => {
     server: {
       proxy: {
         '/api': { target: 'http://localhost:5000', ws: true },
+        '/images': 'http://localhost:5000',
+        '/videos': 'http://localhost:5000',
       },
     },
     build: {
