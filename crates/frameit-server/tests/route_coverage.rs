@@ -167,9 +167,10 @@ async fn public_routes_answer_without_credentials() {
             .unwrap();
         let resp = s.send(req).await;
         assert_ne!(resp.status, StatusCode::UNAUTHORIZED, "{} {uri}", r.method);
-        assert_ne!(
-            resp.status,
-            StatusCode::NOT_FOUND,
+        // A handler may have nothing to serve (no agent builds here), but it
+        // must be the handler that says so, not the router's fallback.
+        assert!(
+            resp.status != StatusCode::NOT_FOUND || resp.detail() != "not found",
             "{} {uri} isn't routed",
             r.method
         );

@@ -1,8 +1,7 @@
 # frameit-server
 
 The FrameIT v2 server: the HTTP API, the admin and kiosk web apps (embedded in
-the binary), and, from #5 on, the agent hub. One static binary, one SQLite
-file.
+the binary), and the agent hub. One static binary, one SQLite file.
 
 ```
 frameit-server [serve]     # run the server (default)
@@ -22,8 +21,9 @@ unset.
 | `DATA_DIR` | `./config` | Database (`frameit-v2.db`) and `secret.key`. Created if missing. The image's working directory is `/frameit`, so this is the `/frameit/config` volume, as in v1. |
 | `IMAGES_DIR` | `./images` | Poster and now-playing artwork. Created if missing. |
 | `VIDEOS_DIR` | `./videos` | Cached trailers. Created if missing. |
+| `AGENT_BIN_DIR` | `/app/agent-bin` | The agent builds this server offers: `VERSION`, `SHA256SUMS` and `frameit-agent-linux-{amd64,arm64,arm}`, as the image has them. Read once at start. Missing: the server starts with no agent to offer. |
 | `SECRET_KEY` | unset | Signs admin sessions and derives every frame token. At least 16 characters. Unset: read from `DATA_DIR/secret.key`, created (random, 64 hex, mode 0600) if missing. An existing key file with looser permissions is tightened to 0600, never regenerated, so v1's key carries over and its kiosk URLs and frame tokens stay valid. Changing the key signs every admin out and invalidates every frame token. |
-| `TRUSTED_PROXY_HOPS` | `1` | Reverse proxies in front of the server (0-16). The client address (login throttling, logs) is the Nth `X-Forwarded-For` entry from the right, and only that: entries further left are client-supplied and ignored, and no other header is read. Fewer entries than N, or `0`: the TCP peer. **Set `0` when clients reach the server directly**; otherwise anyone can pick their own address and dodge the login lockout. |
+| `TRUSTED_PROXY_HOPS` | `1` | Reverse proxies in front of the server (0-16). The client address (login and enrollment throttling, logs) is the Nth `X-Forwarded-For` entry from the right, and only that: entries further left are client-supplied and ignored. `X-Forwarded-Proto` and `X-Forwarded-Host` are read by the same rule, for the server address in install commands and kiosk URLs; without them it is plain http and `Host`. Fewer entries than N, or `0`: the TCP peer. **Set `0` when clients reach the server directly**; otherwise anyone can pick their own address and dodge the login lockout. |
 | `FORCE_HTTPS` | off | `1`/`true`/`yes`/`on`: the session cookie gets `Secure`, and every response sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`. Only for a deployment actually served over HTTPS: on plain HTTP the browser drops a Secure cookie and nobody can sign in. |
 | `MAX_UPLOAD_MB` | `16` | Largest poster or artwork upload (1-4096). Used by the upload routes (#7). |
 | `MAX_DOWNLOAD_MB` | `600` | Largest trailer download (1-65536). Used by the download worker (#7). |
@@ -69,6 +69,44 @@ time, which the cross build in `Dockerfile.v2` doesn't have.
 Every `/api` route is registered in `src/routes.rs` with its access level, and
 `tests/route_coverage.rs` fails if any route outside the public allowlist
 answers an anonymous request with anything but 401.
+
+## Agents
+
+- `POST /api/enrollment-tokens {frame_id?}` returns a token (shown once, valid
+  24 hours, works once) and the install command that carries it. Without
+  `frame_id` the token creates a new frame from the default settings; with it,
+  the frame keeps its id and settings and gets a new agent credential, and the
+  old one stops working at once.
+- Ten enrollment attempts in five minutes from one client address lock it out
+  for five minutes, separately from logins.
+- Agents connect to `/api/agents/ws`. The credential is checked before the
+  upgrade (401). One connection per frame: a newer one replaces the older, which
+  is closed with 4409. The server closes with 4401 when the credential is
+  replaced or its frame is gone, and with 1008 for a flood, an oversized message
+  (over 64 KiB) or three missed heartbeats.
+- `POST /api/frames/{id}/agent/{method}` runs one of Contract 1's methods, with
+  its params as the JSON body. The server checks both with the same code the
+  agent uses, and refuses without contacting the agent.
+
+  | Status | When |
+  |---|---|
+  | 200 | `{"result": ...}` |
+  | 400 | bad params |
+  | 404 | unknown method or frame |
+  | 502 | the agent answered with an error: `{"detail", "code"}` |
+  | 503 | the agent is offline, or its connection was lost during the call |
+  | 504 | no answer in time (30 s; `wifi.connect` 60 s; `apt.*` 2 h) |
+
+- `apt.update` and `apt.upgrade` answer with the output as `text/plain`, line by
+  line. The status is sent before the command ends, so the last line is the
+  outcome: `[frameit] exit code N` or `[frameit] error: ...`. A client that hangs
+  up stops the output, not apt; until apt is done the agent answers `busy`.
+- `agent.update` without params updates the agent to the build this server
+  carries for its architecture. The builds are public, under
+  `/api/agents/releases/`; one that doesn't match `SHA256SUMS` is left out, with
+  an error in the log.
+
+The connection handling and its limits are in `src/hub.rs`.
 
 ## Security headers
 

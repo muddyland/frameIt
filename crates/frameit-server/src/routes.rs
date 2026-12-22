@@ -19,7 +19,7 @@ use axum::{
 
 use crate::error::{api_method_not_allowed, api_not_found};
 use crate::state::AppState;
-use crate::{api_tokens, auth, healthz, settings};
+use crate::{agents, api_tokens, auth, enrollment, healthz, settings};
 
 /// Largest JSON body the API reads. Upload routes (#7) raise it per route to
 /// `MAX_UPLOAD_MB`; nothing else needs more than a few KiB.
@@ -80,6 +80,51 @@ pub fn api_routes() -> Vec<ApiRoute> {
             Method::DELETE,
             Admin,
             delete(api_tokens::delete),
+        ),
+        // agents
+        r(
+            "/enrollment-tokens",
+            Method::GET,
+            Admin,
+            get(enrollment::list),
+        ),
+        r(
+            "/enrollment-tokens",
+            Method::POST,
+            Admin,
+            post(enrollment::create),
+        ),
+        r(
+            "/enrollment-tokens/{id}",
+            Method::DELETE,
+            Admin,
+            delete(enrollment::delete),
+        ),
+        r(
+            "/frames/{id}/agent/{method}",
+            Method::POST,
+            Admin,
+            post(agents::relay),
+        ),
+        // Public: each checks its own credential, or serves nothing secret.
+        r(
+            "/agents/enroll",
+            Method::POST,
+            Public,
+            post(enrollment::enroll),
+        ),
+        r("/agents/ws", Method::GET, Public, get(agents::ws)),
+        r(
+            "/agents/releases/manifest",
+            Method::GET,
+            Public,
+            get(agents::manifest),
+        ),
+        r(
+            "/agents/releases/linux/{arch}",
+            Method::GET,
+            Public,
+            get(agents::download),
         ),
         // settings
         r("/settings", Method::GET, Admin, get(settings::get)),

@@ -27,6 +27,10 @@ pub const PROTOCOL: u32 = 1;
 /// WebSocket close code for a rejected agent credential.
 pub const CLOSE_CREDENTIAL_REJECTED: u16 = 4401;
 
+/// WebSocket close code for a connection that a newer one from the same
+/// agent has replaced.
+pub const CLOSE_REPLACED: u16 = 4409;
+
 /// The largest agent binary an `agent.update` may announce or download.
 pub const MAX_AGENT_SIZE: u64 = 32 * 1024 * 1024;
 

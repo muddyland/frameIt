@@ -7,6 +7,7 @@ use std::fmt::Display;
 
 use axum::{
     Json,
+    body::{Body, Bytes},
     extract::{
         FromRequest, FromRequestParts, Request,
         rejection::{JsonRejection, PathRejection},
@@ -21,6 +22,8 @@ use serde_json::json;
 pub struct ApiError {
     pub status: StatusCode,
     pub detail: Cow<'static, str>,
+    /// Contract 1's error code, on errors from the agent relay.
+    pub code: Option<&'static str>,
     /// Seconds, for 429.
     pub retry_after: Option<u64>,
 }
@@ -32,7 +35,15 @@ impl ApiError {
         Self {
             status,
             detail: detail.into(),
+            code: None,
             retry_after: None,
+        }
+    }
+
+    pub fn with_code(self, code: &'static str) -> Self {
+        Self {
+            code: Some(code),
+            ..self
         }
     }
 
@@ -66,7 +77,11 @@ impl From<tokio::task::JoinError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut resp = (self.status, Json(json!({ "detail": self.detail }))).into_response();
+        let mut body = json!({ "detail": self.detail });
+        if let Some(code) = self.code {
+            body["code"] = code.into();
+        }
+        let mut resp = (self.status, Json(body)).into_response();
         if let Some(secs) = self.retry_after
             && let Ok(v) = HeaderValue::from_str(&secs.to_string())
         {
@@ -93,6 +108,32 @@ where
             Ok(Json(v)) => Ok(Self(v)),
             Err(e) => Err(json_rejection(e)),
         }
+    }
+}
+
+/// [`ApiJson`] for endpoints whose body may be left out: `None` when it is
+/// empty, whatever the `Content-Type` says.
+pub struct OptionalJson<T>(pub Option<T>);
+
+impl<S, T> FromRequest<S> for OptionalJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let (parts, body) = req.into_parts();
+        let head = Request::from_parts(parts.clone(), body);
+        let bytes = Bytes::from_request(head, state)
+            .await
+            .map_err(|e| ApiError::new(e.status(), e.body_text()))?;
+        if bytes.is_empty() {
+            return Ok(Self(None));
+        }
+        let req = Request::from_parts(parts, Body::from(bytes));
+        let ApiJson(v) = ApiJson::from_request(req, state).await?;
+        Ok(Self(Some(v)))
     }
 }
 

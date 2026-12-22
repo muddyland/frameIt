@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use frameit_server::{app_state, config, healthcheck, router, version};
+use frameit_server::{app_state, config, healthcheck, hub, router, version};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
@@ -78,10 +78,11 @@ fn serve() -> ExitCode {
         };
         tracing::info!("frameit-server {} listening on {bind}", version());
         let db = state.db.clone();
+        let agents = state.hub.clone();
         // ConnectInfo: the TCP peer, which client_ip falls back to.
         let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
         let result = axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+            .with_graceful_shutdown(hub::shutdown_on(shutdown_signal(), agents))
             .await;
         // Checkpoints the WAL so the database file is complete on its own.
         db.close().await;
