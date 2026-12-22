@@ -31,15 +31,19 @@ pub struct LoginThrottle {
 }
 
 impl LoginThrottle {
-    /// Seconds left on a lockout for `key`, or `None` if it may try.
-    pub fn blocked(&self, key: &str) -> Option<u64> {
-        self.blocked_at(key, Instant::now())
+    /// Asks to check one password for `key`. `Ok` means go ahead, and the
+    /// attempt is already counted as a failure; call [`Self::clear`] if the
+    /// password turns out right. `Err` is a lockout, with the seconds left.
+    ///
+    /// Check and count are one step under the lock because verifying takes
+    /// tens of milliseconds: counting only afterwards let any number of
+    /// requests sent together pass the check first. It also means an attempt
+    /// abandoned halfway (client gone, internal error) stays counted.
+    pub fn begin(&self, key: &str) -> Result<(), u64> {
+        self.begin_at(key, Instant::now())
     }
 
-    pub fn record_failure(&self, key: &str) {
-        self.record_failure_at(key, Instant::now());
-    }
-
+    /// Forgets `key`'s attempts, after it proved it knows the password.
     pub fn clear(&self, key: &str) {
         self.lock().remove(key);
     }
@@ -56,45 +60,28 @@ impl LoginThrottle {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn blocked_at(&self, key: &str, now: Instant) -> Option<u64> {
+    fn begin_at(&self, key: &str, now: Instant) -> Result<(), u64> {
         let mut table = self.lock();
-        let rec = *table.get(key)?;
-        if let Some(until) = rec.locked_until
-            && until > now
-        {
-            return Some((until - now).as_secs() + 1);
-        }
-        if now.duration_since(rec.first) > LOGIN_WINDOW {
-            table.remove(key);
-            return None;
-        }
-        if rec.count >= LOGIN_MAX_ATTEMPTS {
-            table.insert(
-                key.to_owned(),
-                Record {
-                    locked_until: Some(now + LOGIN_LOCKOUT),
-                    ..rec
-                },
-            );
-            return Some(LOGIN_LOCKOUT.as_secs());
-        }
-        None
-    }
-
-    fn record_failure_at(&self, key: &str, now: Instant) {
-        let mut table = self.lock();
-        let mut rec = table.get(key).copied().unwrap_or(Record {
+        let fresh = Record {
             count: 0,
             first: now,
             locked_until: None,
-        });
-        if now.duration_since(rec.first) > LOGIN_WINDOW {
-            rec = Record {
-                count: 0,
-                first: now,
-                locked_until: None,
-            };
-        }
+        };
+        // The attempt that reaches the maximum sets the lockout below, so a
+        // full count always comes with `locked_until`.
+        let mut rec = match table.get(key).copied() {
+            Some(Record {
+                locked_until: Some(until),
+                ..
+            }) => {
+                if until > now {
+                    return Err((until - now).as_secs() + 1);
+                }
+                fresh
+            }
+            Some(rec) if now.duration_since(rec.first) <= LOGIN_WINDOW => rec,
+            _ => fresh,
+        };
         rec.count += 1;
         if rec.count >= LOGIN_MAX_ATTEMPTS {
             rec.locked_until = Some(now + LOGIN_LOCKOUT);
@@ -121,6 +108,7 @@ impl LoginThrottle {
                 table.remove(&k);
             }
         }
+        Ok(())
     }
 }
 
@@ -132,15 +120,29 @@ mod tests {
     fn locks_after_max_failures_and_expires() {
         let t = LoginThrottle::default();
         let t0 = Instant::now();
-        for _ in 0..LOGIN_MAX_ATTEMPTS - 1 {
-            t.record_failure_at("a", t0);
-            assert_eq!(t.blocked_at("a", t0), None);
+        for i in 0..LOGIN_MAX_ATTEMPTS {
+            assert_eq!(t.begin_at("a", t0), Ok(()), "attempt {i}");
         }
-        t.record_failure_at("a", t0);
-        assert!(t.blocked_at("a", t0).is_some());
-        assert_eq!(t.blocked_at("b", t0), None, "other addresses unaffected");
-        let later = t0 + LOGIN_LOCKOUT + Duration::from_secs(1);
-        assert_eq!(t.blocked_at("a", later), None);
+        assert_eq!(t.begin_at("a", t0), Err(LOGIN_LOCKOUT.as_secs() + 1));
+        assert_eq!(t.begin_at("b", t0), Ok(()), "other addresses unaffected");
+        // Refused attempts don't extend the lockout, and after it the client
+        // gets a full set of attempts again.
+        let later = t0 + LOGIN_LOCKOUT;
+        for i in 0..LOGIN_MAX_ATTEMPTS {
+            assert_eq!(t.begin_at("a", later), Ok(()), "attempt {i}");
+        }
+        assert!(t.begin_at("a", later).is_err());
+    }
+
+    #[test]
+    fn a_right_password_on_the_last_attempt_lifts_the_lockout() {
+        let t = LoginThrottle::default();
+        let t0 = Instant::now();
+        for _ in 0..LOGIN_MAX_ATTEMPTS {
+            assert_eq!(t.begin_at("a", t0), Ok(()));
+        }
+        t.clear("a");
+        assert_eq!(t.begin_at("a", t0), Ok(()));
     }
 
     #[test]
@@ -148,11 +150,12 @@ mod tests {
         let t = LoginThrottle::default();
         let t0 = Instant::now();
         for _ in 0..LOGIN_MAX_ATTEMPTS - 1 {
-            t.record_failure_at("a", t0);
+            assert_eq!(t.begin_at("a", t0), Ok(()));
         }
         let later = t0 + LOGIN_WINDOW + Duration::from_secs(1);
-        t.record_failure_at("a", later);
-        assert_eq!(t.blocked_at("a", later), None);
+        for i in 0..LOGIN_MAX_ATTEMPTS {
+            assert_eq!(t.begin_at("a", later), Ok(()), "attempt {i}");
+        }
     }
 
     #[test]
@@ -160,12 +163,12 @@ mod tests {
         let t = LoginThrottle::default();
         let t0 = Instant::now();
         for _ in 0..LOGIN_MAX_ATTEMPTS {
-            t.record_failure_at("locked", t0);
+            assert_eq!(t.begin_at("locked", t0), Ok(()));
         }
         for i in 0..MAX_ENTRIES * 2 {
-            t.record_failure_at(&format!("spray-{i}"), t0);
+            assert_eq!(t.begin_at(&format!("spray-{i}"), t0), Ok(()));
         }
         assert!(t.lock().len() <= MAX_ENTRIES);
-        assert!(t.blocked_at("locked", t0).is_some());
+        assert!(t.begin_at("locked", t0).is_err());
     }
 }

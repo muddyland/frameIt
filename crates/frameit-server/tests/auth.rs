@@ -496,6 +496,93 @@ async fn successful_login_clears_the_counter() {
     assert!(s.state.throttle.is_empty());
 }
 
+/// 60 POSTs of `body` to `uri` at the same time from one client address, with
+/// `who`'s cookie and CSRF token if it has them. Returns the status codes.
+async fn storm(who: &common::Client<'_>, uri: &str, body: &serde_json::Value) -> Vec<StatusCode> {
+    let tasks: Vec<_> = (0..60)
+        .map(|_| {
+            let mut req = Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "203.0.113.7");
+            if let (Some(cookie), Some(csrf)) = (&who.cookie, &who.csrf) {
+                req = req
+                    .header(header::COOKIE, cookie)
+                    .header("x-csrf-token", csrf);
+            }
+            let req = req.body(Body::from(body.to_string())).unwrap();
+            let app = who.server.app.clone();
+            tokio::spawn(async move {
+                use tower::ServiceExt;
+                app.oneshot(req).await.unwrap().status()
+            })
+        })
+        .collect();
+    let mut codes = Vec::new();
+    for t in tasks {
+        codes.push(t.await.unwrap());
+    }
+    codes
+}
+
+/// Exactly the allowed number of guesses got an answer; the rest were refused.
+fn assert_storm_was_throttled(codes: &[StatusCode], wrong: StatusCode) {
+    let count = |want| codes.iter().filter(|c| **c == want).count();
+    let allowed = LOGIN_MAX_ATTEMPTS as usize;
+    assert_eq!(
+        (count(wrong), count(StatusCode::TOO_MANY_REQUESTS)),
+        (allowed, codes.len() - allowed),
+        "{codes:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_wrong_logins_cannot_outrun_the_lockout() {
+    // The limit is on guesses, not on answers: requests in flight together
+    // must not all pass the check before the first failure is counted.
+    let s = TestServer::new().await;
+    s.admin().await;
+    let codes = storm(
+        &s.client(),
+        "/api/auth/login",
+        &json!({ "username": ADMIN, "password": "wrong" }),
+    )
+    .await;
+    assert_storm_was_throttled(&codes, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_wrong_current_passwords_cannot_outrun_the_lockout() {
+    let s = TestServer::new().await;
+    let admin = s.admin().await;
+    let codes = storm(
+        &admin,
+        "/api/auth/password",
+        &json!({ "current": "wrong", "new": "a-much-longer-password" }),
+    )
+    .await;
+    assert_storm_was_throttled(&codes, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_correct_current_password_is_not_held_against_the_client() {
+    // Attempts are counted before the password is checked, so a correct one
+    // has to clear its count: someone whose NEW password keeps being refused
+    // must not lock themselves out.
+    let s = TestServer::new().await;
+    let mut c = s.admin().await;
+    for _ in 0..LOGIN_MAX_ATTEMPTS + 2 {
+        let r = c
+            .post_json(
+                "/api/auth/password",
+                &json!({ "current": PASSWORD, "new": "short" }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+        assert!(r.detail().contains("at least"), "{}", r.detail());
+    }
+    assert!(s.state.throttle.is_empty());
+}
+
 #[tokio::test]
 async fn throttle_key_is_the_trusted_proxy_hop() {
     // TRUSTED_PROXY_HOPS=1: the right-most X-Forwarded-For entry is the

@@ -317,7 +317,7 @@ pub async fn login(
     ClientIp(key): ClientIp,
     ApiJson(body): ApiJson<LoginBody>,
 ) -> ApiResult<Response> {
-    if let Some(secs) = state.throttle.blocked(&key) {
+    if let Err(secs) = state.throttle.begin(&key) {
         let mut e = ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             format!(
@@ -342,7 +342,6 @@ pub async fn login(
         verify_blocking(&state, body.password.clone(), stored).await?
     };
     let (Some(mut user), true) = (user, verdict.matched()) else {
-        state.throttle.record_failure(&key);
         let shown: String = username.chars().take(64).collect();
         tracing::warn!("[security] failed login for {shown:?} from {key}");
         return Err(ApiError::new(
@@ -418,7 +417,7 @@ pub async fn change_password(
         ));
     };
     // A stolen session must not get unlimited guesses at the password.
-    if let Some(secs) = state.throttle.blocked(&key) {
+    if let Err(secs) = state.throttle.begin(&key) {
         let mut e = ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too many failed attempts");
         e.retry_after = Some(secs);
         return Err(e);
@@ -428,9 +427,9 @@ pub async fn change_password(
             .await?
             .matched();
     if !matched {
-        state.throttle.record_failure(&key);
         return Err(ApiError::bad_request("current password is incorrect"));
     }
+    state.throttle.clear(&key);
     check_new_password(&body.new, "new password")?;
     let new_hash = hash_blocking(&state, body.new).await?;
     let done =
