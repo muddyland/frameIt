@@ -127,6 +127,79 @@ describe('401', () => {
   });
 });
 
+describe('a 401 while the session is being replaced', () => {
+  const unauth = () => json({ detail: 'not authenticated' }, 401);
+  const replace = () => api.replaceSession('/auth/password', {});
+  let release: (r: Response) => void;
+  const held = () => new Promise<Response>((resolve) => (release = resolve));
+
+  beforeEach(() => {
+    api.csrf = 'token-1';
+  });
+
+  it('is retried with the new token, which the client itself has kept by then', async () => {
+    const calls = serve({
+      'POST /auth/password': held,
+      'POST /x': (c) => (c.headers['X-CSRF-Token'] === 'token-2' ? json({ ok: true }) : unauth()),
+    });
+    const change = replace();
+    const p = api.post('/x');
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    release(json({ csrf: 'token-2' }));
+    await expect(p).resolves.toEqual({ ok: true });
+    await expect(change).resolves.toEqual({ csrf: 'token-2' });
+    expect(unauthorized).not.toHaveBeenCalled();
+  });
+
+  it('waits no longer than the request may take', async () => {
+    serve({ 'POST /auth/password': held, 'GET /x': unauth });
+    const change = replace();
+    expect(await failure(api.get('/x', { timeoutMs: 20 }))).toMatchObject({
+      status: 0,
+      message: 'The server took too long to answer',
+    });
+    expect(unauthorized).not.toHaveBeenCalled();
+    release(json({ csrf: 'token-2' }));
+    await change;
+  });
+
+  it('stops waiting when the caller aborts', async () => {
+    const calls = serve({ 'POST /auth/password': held, 'GET /x': unauth });
+    const change = replace();
+    const mine = new AbortController();
+    const p = api.get('/x', { signal: mine.signal });
+    setTimeout(() => mine.abort(), 20);
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    release(json({ csrf: 'token-2' }));
+    await change;
+    expect(calls.filter((c) => c.path === '/x')).toHaveLength(1);
+    expect(unauthorized).not.toHaveBeenCalled();
+  });
+
+  it('holds nothing up once the replacement has failed', async () => {
+    const calls = serve({
+      'POST /auth/password': () => json({ detail: 'current password is incorrect' }, 400),
+      'GET /x': unauth,
+    });
+    expect((await failure(replace())).status).toBe(400);
+    expect((await failure(api.get('/x'))).status).toBe(401);
+    expect(calls.filter((c) => c.path === '/x')).toHaveLength(1);
+    expect(unauthorized).toHaveBeenCalledOnce();
+  });
+
+  it('is reported when it is the answer to the replacement itself', async () => {
+    serve({ 'POST /auth/password': unauth });
+    expect((await failure(replace())).status).toBe(401);
+    expect(unauthorized).toHaveBeenCalledOnce();
+  });
+
+  it('does not block the token refresh the replacement is waiting for', async () => {
+    serve({ 'POST /auth/password': csrfRejected, 'GET /auth/session': unauth });
+    expect((await failure(replace())).status).toBe(403);
+    expect(unauthorized).toHaveBeenCalledOnce();
+  });
+});
+
 describe('errors', () => {
   it('carry the detail and Retry-After', async () => {
     serve({ 'POST /x': () => json({ detail: 'slow down' }, 429, { 'Retry-After': '300' }) });
