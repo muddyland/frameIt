@@ -1,0 +1,127 @@
+import { createPinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { frame, json, resetClient, serve, type Handler } from '../testing';
+import { useFramesStore } from './frames';
+
+const SUMMARY = {
+  posters_active: 1,
+  posters_total: 1,
+  trailers_active: 0,
+  trailers_total: 0,
+  trailers_ready: 0,
+  trailers_error: 0,
+  tokens_unused: 0,
+  activity: [],
+};
+
+function handlers(over: Record<string, Handler> = {}): Record<string, Handler> {
+  return {
+    'GET /settings': () => json({ dashboard_refresh_seconds: 20 }),
+    'GET /frames': () => json([frame()]),
+    'GET /dashboard/summary': () => json(SUMMARY),
+    ...over,
+  };
+}
+
+const count = (calls: { path: string }[], path: string) =>
+  calls.filter((c) => c.path === path).length;
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  resetClient();
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('frames store', () => {
+  it('polls every dashboard_refresh_seconds until the last view stops it', async () => {
+    const calls = serve(handlers());
+    const store = useFramesStore();
+    store.start();
+    store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.frames).toHaveLength(1);
+    expect(store.summary?.posters_active).toBe(1);
+    expect(count(calls, '/dashboard/summary')).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(count(calls, '/dashboard/summary')).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(count(calls, '/dashboard/summary')).toBe(2);
+
+    store.stop();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(count(calls, '/dashboard/summary')).toBe(3);
+    store.stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(count(calls, '/dashboard/summary')).toBe(3);
+  });
+
+  it('falls back to 30 s without settings', async () => {
+    const calls = serve(handlers({ 'GET /settings': () => json({ detail: 'x' }, 500) }));
+    const store = useFramesStore();
+    store.start();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(count(calls, '/frames')).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(count(calls, '/frames')).toBe(2);
+    store.stop();
+  });
+
+  it('never polls faster than every 5 s', async () => {
+    const calls = serve(
+      handlers({ 'GET /settings': () => json({ dashboard_refresh_seconds: 1 }) }),
+    );
+    const store = useFramesStore();
+    store.start();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(count(calls, '/frames')).toBe(1);
+    store.stop();
+  });
+
+  it('does not start a refresh while one is still running', async () => {
+    let release: (r: Response) => void = () => {};
+    const calls = serve(
+      handlers({
+        'GET /frames': () =>
+          new Promise<Response>((r) => {
+            release = r;
+          }),
+      }),
+    );
+    const store = useFramesStore();
+    store.start();
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(count(calls, '/frames')).toBe(1);
+    release(json([]));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(count(calls, '/frames')).toBe(2);
+    store.stop();
+  });
+
+  it('keeps the last good answer when a refresh fails', async () => {
+    serve(handlers());
+    const store = useFramesStore();
+    await store.refresh();
+    serve(handlers({ 'GET /frames': () => json({ detail: 'internal server error' }, 500) }));
+    await store.refresh();
+    expect(store.frames).toHaveLength(1);
+    expect(store.error).toBe('internal server error');
+    serve(handlers());
+    await store.refresh();
+    expect(store.error).toBeNull();
+  });
+
+  it('shows the frames even when only the summary fails', async () => {
+    serve(handlers({ 'GET /dashboard/summary': () => json({ detail: 'nope' }, 500) }));
+    const store = useFramesStore();
+    await store.refresh();
+    expect(store.frames).toHaveLength(1);
+    expect(store.summary).toBeNull();
+    expect(store.error).toBe('nope');
+  });
+});
