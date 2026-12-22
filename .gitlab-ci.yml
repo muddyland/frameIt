@@ -3,6 +3,11 @@ stages:
   - test
   - build
 
+# FrameIT v2 (Rust + Vue) builds alongside the legacy app until cutover (#16):
+# ci/rust.yml, ci/web.yml and ci/image-v2.yml.
+include:
+  - local: 'ci/*.yml'
+
 variables:
   # Set USE_DHI to "true" to build the image on a Docker Hardened Image (no
   # shell, no package manager) instead of python:3.12-slim. Off by default, so

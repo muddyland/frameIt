@@ -1,0 +1,38 @@
+# FrameIT v2: one workspace for the server, the Pi agent and the protocol
+# crate they share. Built alongside the legacy Python app until cutover (#16).
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "2.0.0-dev"
+edition = "2024"
+# Keep in step with rust-toolchain.toml and the RUST_IMAGE tag in CI.
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+axum = "0.8.9"
+mime_guess = "2.0.5"
+rust-embed = { version = "8.14.0", features = ["debug-embed"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+# Tests only.
+http-body-util = "0.1.5"
+tower = { version = "0.5.3", features = ["util"] }
+
+# Small static binaries for the Pis. The agent is downloaded on every update,
+# so size matters more than the last few percent of speed. Unwinding stays on:
+# a panic in one request handler must not take the whole server down.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

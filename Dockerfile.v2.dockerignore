@@ -1,0 +1,13 @@
+# Build context for Dockerfile.v2 only (the legacy Dockerfile keeps
+# .dockerignore). An allowlist: nothing reaches the build that isn't named here.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
+!web
+!ci/zigbuild-requirements.txt
+web/node_modules
+web/dist
+web/.npm
+**/target

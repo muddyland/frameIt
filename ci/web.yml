@@ -1,0 +1,53 @@
+# FrameIT v2: the Vue apps (admin + kiosk) in web/. Runs on main, and on
+# branches whose diff against main touches web/.
+#
+# npm reads NPM_CONFIG_REGISTRY natively; unset, it uses the public registry
+# the committed lockfile names.
+
+.v2_web_base:
+  image: node:24-alpine
+  tags: [saas-linux-small-amd64]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths:
+          - web/**/*
+          - ci/web.yml
+        compare_to: refs/heads/main
+  variables:
+    npm_config_cache: $CI_PROJECT_DIR/.npm
+  before_script:
+    - cd web
+    - node --version && npm --version
+    - npm ci --no-audit --no-fund
+  cache:
+    key:
+      files: [web/package-lock.json]
+    paths:
+      - .npm
+
+web:lint:
+  extends: .v2_web_base
+  stage: lint
+  script:
+    - npm run lint
+
+web:typecheck:
+  extends: .v2_web_base
+  stage: lint
+  script:
+    - npm run typecheck
+
+web:test:
+  extends: .v2_web_base
+  stage: test
+  script:
+    - npm test
+
+web:build:
+  extends: .v2_web_base
+  stage: build
+  script:
+    - npm run build
+    - test -f dist/admin/index.html && test -f dist/kiosk/index.html
