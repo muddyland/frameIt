@@ -22,14 +22,23 @@ export const useFramesStore = defineStore('frames', () => {
 
   let watchers = 0;
   let running: AbortController | null = null;
+  /** Refreshes are numbered in the order they start; only the newest applied number counts. */
+  let seq = 0;
+  /** The highest refresh number whose answer has been written to the store. */
+  let applied = 0;
 
   async function refresh(signal?: AbortSignal) {
+    const n = ++seq;
     const opts = { signal, timeoutMs: POLL_TIMEOUT_MS };
     const [f, s] = await Promise.allSettled([
       api.get<Frame[]>('/frames', opts),
       api.get<DashboardSummary>('/dashboard/summary', opts),
     ]);
     if (signal?.aborted) return;
+    // A newer refresh has already answered; this one is stale and must not
+    // overwrite the store (or mark stale data as fresh via `updatedAt`).
+    if (n < applied) return;
+    applied = n;
     if (f.status === 'fulfilled') {
       frames.value = f.value;
       updatedAt.value = Date.now();
@@ -61,6 +70,10 @@ export const useFramesStore = defineStore('frames', () => {
   function start() {
     watchers += 1;
     if (running) return;
+    // Polling is starting fresh: a previous session's error (say, "not
+    // authenticated" after a sign-out) must not greet the user while the
+    // first answer is still in flight.
+    error.value = null;
     running = new AbortController();
     void poll(running.signal);
   }
