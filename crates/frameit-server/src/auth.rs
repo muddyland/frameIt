@@ -160,13 +160,18 @@ async fn verify_blocking(
     pw: String,
     stored: Option<String>,
 ) -> ApiResult<Verdict> {
-    let _slot = state
+    let slot = state
         .hash_slots
-        .acquire()
+        .clone()
+        .acquire_owned()
         .await
         .map_err(ApiError::internal)?;
     let known = stored.is_some();
     let verdict = tokio::task::spawn_blocking(move || {
+        // The slot lives as long as the hash, not as long as the request: a
+        // client that hangs up drops this future, but a spawn_blocking task
+        // that has started cannot be cancelled.
+        let _slot = slot;
         password::verify(&pw, stored.as_deref().unwrap_or_else(|| dummy_hash()))
     })
     .await?;
@@ -174,14 +179,18 @@ async fn verify_blocking(
 }
 
 async fn hash_blocking(state: &AppState, pw: String) -> ApiResult<String> {
-    let _slot = state
+    let slot = state
         .hash_slots
-        .acquire()
+        .clone()
+        .acquire_owned()
         .await
         .map_err(ApiError::internal)?;
-    tokio::task::spawn_blocking(move || password::hash(&pw))
-        .await?
-        .map_err(ApiError::internal)
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        password::hash(&pw)
+    })
+    .await?
+    .map_err(ApiError::internal)
 }
 
 /// Verified when the username doesn't exist, so an unknown user costs the
