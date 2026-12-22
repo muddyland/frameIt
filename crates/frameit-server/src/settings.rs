@@ -250,7 +250,7 @@ fn py_int(v: &Value) -> Option<i64> {
     }
 }
 
-fn want_int(
+pub(crate) fn want_int(
     body: &Map<String, Value>,
     key: &str,
     min: Option<i64>,

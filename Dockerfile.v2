@@ -18,10 +18,10 @@
 # Keep RUST_IMAGE in step with rust-toolchain.toml and ci/rust.yml.
 ARG RUST_IMAGE=rust:1.100.1-slim-trixie
 ARG NODE_IMAGE=node:24-alpine
-# Python is in the runtime image only for yt-dlp (#7); no FrameIT code is Python.
+# Python is in the runtime image only for yt-dlp; no FrameIT code is Python.
 # CI's USE_DHI swaps both for the Docker Hardened Images pair
 # dhi/python:3.14-debian13-dev / dhi/python:3.14-debian13. Same libc on both
-# sides: #7 copies ffmpeg's glibc libraries from one to the other.
+# sides: ffmpeg's glibc libraries are copied from one to the other.
 ARG PYTHON_BUILDER_IMAGE=python:3.14-slim
 ARG PYTHON_RUNTIME_IMAGE=python:3.14-slim
 
@@ -91,13 +91,72 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cd /out/agent && sha256sum frameit-agent-linux-* > SHA256SUMS; \
     cat VERSION SHA256SUMS; ls -l /out/agent /out/server
 
+# ── deno: the JavaScript runtime yt-dlp needs for YouTube ───────────────────
+# From npm, so it comes through the same registry as the web dependencies. The
+# checksum is of the npm tarball (its `dist.integrity`, in hex): npm pack only
+# compares the download with what the registry itself says it should be.
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS deno
+ARG NPM_CONFIG_REGISTRY
+ARG DENO_VERSION=2.9.9
+ARG DENO_SHA512=e271eefa8d3b9ffa687f55bac7581d657919dabfb93f55ce68d5b10d2e61cd4a69476081039a4b6f2f2a9bb77c7bff97b09af0349c0946120d89ae8e15e2875e
+WORKDIR /deno
+RUN set -eu; \
+    if [ -z "${NPM_CONFIG_REGISTRY:-}" ]; then unset NPM_CONFIG_REGISTRY; fi; \
+    npm pack --silent "@deno/linux-x64-glibc@${DENO_VERSION}"; \
+    echo "${DENO_SHA512}  deno-linux-x64-glibc-${DENO_VERSION}.tgz" | sha512sum -c -; \
+    tar -xzf "deno-linux-x64-glibc-${DENO_VERSION}.tgz" package/deno; \
+    chmod 0755 package/deno
+
 # ── media: ffmpeg, yt-dlp and deno for trailer downloads ────────────────────
-# TODO(#7): ffmpeg/ffprobe plus the libraries the runtime image lacks, copied
-# the way the legacy Dockerfile does it; yt-dlp + yt-dlp-ejs with
-# `pip install --target /opt/pydeps` (PIP_INDEX_URL); deno from the npm
-# package @deno/linux-x64-glibc (checksummed by npm's integrity). Nothing uses
-# this stage yet, so BuildKit skips it.
+# Only read from: the media stage looks up what the runtime image ships.
+FROM ${PYTHON_RUNTIME_IMAGE} AS runtime-base
+
 FROM ${PYTHON_BUILDER_IMAGE} AS media
+ARG PIP_INDEX_URL
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_ROOT_USER_ACTION=ignore
+# deno above is the x64 build; an arm64 image is #17.
+RUN test "$(dpkg --print-architecture)" = amd64 \
+ || { echo "the media stage supports linux/amd64 only"; exit 1; }
+# ffmpeg merges YouTube's separate video and audio streams, which is the only
+# way to 720p. As in the legacy Dockerfile: installed here, then copied with
+# every shared library the runtime image lacks, each at its original path.
+#
+# init-system-helpers goes in first: x11-common (pulled in through SDL2) calls
+# update-rc.d from its postinst, and the DHI -dev image doesn't ship it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends init-system-helpers \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,from=runtime-base,source=/,target=/runtime \
+    set -eu; \
+    if ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep 'not found'; then exit 1; fi; \
+    mkdir -p /skel/usr/bin /skel/usr/local/bin; \
+    cp /usr/bin/ffmpeg /usr/bin/ffprobe /skel/usr/bin/; \
+    ldd /usr/bin/ffmpeg /usr/bin/ffprobe \
+    | awk '$2 == "=>" && $3 ~ /^\// {print $3}' | sort -u \
+    | while read -r lib; do \
+        dir=$(realpath "$(dirname "$lib")"); name=$(basename "$lib"); \
+        if [ -e "/runtime$dir/$name" ]; then continue; fi; \
+        mkdir -p "/skel$dir"; \
+        cp -L "$lib" "/skel$dir/$name"; \
+      done; \
+    # The yt-dlp command. Its first line names the runtime image's own Python:
+    # slim and DHI keep it in different places, and DHI has no `env` to find it.
+    python=""; \
+    for p in /usr/local/bin/python3 /usr/bin/python3; do \
+      if [ -z "$python" ] && [ -e "/runtime$p" ]; then python=$p; fi; \
+    done; \
+    test -n "$python" || { echo "no python3 in the runtime image"; exit 1; }; \
+    printf '#!%s\nimport sys\n\nfrom yt_dlp import main\n\nsys.exit(main())\n' "$python" \
+      > /skel/usr/local/bin/yt-dlp; \
+    chmod 0755 /skel/usr/local/bin/yt-dlp
+COPY --from=deno /deno/package/deno /skel/usr/local/bin/deno
+# A plain directory on PYTHONPATH works on either base, unlike site-packages.
+# Last, so rebuilding for a new yt-dlp repeats only this step.
+COPY ci/ytdlp-requirements.txt /tmp/ytdlp-requirements.txt
+RUN pip install --target /opt/pydeps -r /tmp/ytdlp-requirements.txt
 
 # ── runtime ─────────────────────────────────────────────────────────────────
 # No RUN steps: the hardened runtime has no shell, so everything here is a
@@ -105,9 +164,21 @@ FROM ${PYTHON_BUILDER_IMAGE} AS media
 FROM ${PYTHON_RUNTIME_IMAGE}
 
 WORKDIR /frameit
-# uid 10001 has no home and the root filesystem may be read-only; yt-dlp (#7)
-# puts its cache under $HOME. A hardened deployment mounts /tmp as a tmpfs.
-ENV HOME=/tmp
+# uid 10001 has no home and the root filesystem may be read-only; deno puts its
+# cache under $HOME. A hardened deployment mounts /tmp as a tmpfs.
+#
+# PYTHONPATH is for yt-dlp; the server hands it on. The three paths are the
+# server's defaults, spelled out so the image shows what it runs.
+ENV HOME=/tmp \
+    PYTHONPATH=/opt/pydeps \
+    YTDLP_BIN=/usr/local/bin/yt-dlp \
+    DENO_BIN=/usr/local/bin/deno \
+    FFMPEG_BIN=/usr/bin/ffmpeg
+
+# Root-owned like everything below: the process can't rewrite what it runs.
+# The rarely changing layers first.
+COPY --from=media /skel/ /
+COPY --from=media /opt/pydeps /opt/pydeps
 
 # Root-owned, so the process can't rewrite its own code or the agent binaries
 # it hands to the frames.

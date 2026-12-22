@@ -51,6 +51,12 @@ pub struct Config {
     pub max_download_bytes: u64,
     pub maintenance_interval: Duration,
     pub disable_workers: bool,
+    /// yt-dlp, deno and ffmpeg for trailer downloads. Absolute, but allowed to
+    /// be missing: without yt-dlp trailers play from YouTube, without ffmpeg
+    /// only pre-merged streams are fetched.
+    pub ytdlp_bin: PathBuf,
+    pub deno_bin: PathBuf,
+    pub ffmpeg_bin: PathBuf,
 }
 
 // Never print the secret key, not even in a debug dump.
@@ -68,6 +74,9 @@ impl fmt::Debug for Config {
             .field("max_download_bytes", &self.max_download_bytes)
             .field("maintenance_interval", &self.maintenance_interval)
             .field("disable_workers", &self.disable_workers)
+            .field("ytdlp_bin", &self.ytdlp_bin)
+            .field("deno_bin", &self.deno_bin)
+            .field("ffmpeg_bin", &self.ffmpeg_bin)
             .finish()
     }
 }
@@ -98,6 +107,9 @@ impl Config {
         let max_download_mb = int(&get, "MAX_DOWNLOAD_MB", 600, 1, 65536)?;
         let maintenance = int(&get, "MAINTENANCE_INTERVAL_SECONDS", 900, 10, 7 * 86400)?;
         let disable_workers = flag(&get, "FRAMEIT_DISABLE_WORKERS")?;
+        let ytdlp_bin = binary(&get, "YTDLP_BIN", "/usr/local/bin/yt-dlp")?;
+        let deno_bin = binary(&get, "DENO_BIN", "/usr/local/bin/deno")?;
+        let ffmpeg_bin = binary(&get, "FFMPEG_BIN", "/usr/bin/ffmpeg")?;
 
         for (name, path) in [
             ("DATA_DIR", &data_dir),
@@ -135,6 +147,9 @@ impl Config {
             max_download_bytes: max_download_mb as u64 * 1024 * 1024,
             maintenance_interval: Duration::from_secs(maintenance as u64),
             disable_workers,
+            ytdlp_bin,
+            deno_bin,
+            ffmpeg_bin,
         })
     }
 }
@@ -155,6 +170,21 @@ fn int(
             "{key}={raw:?} must be a whole number from {min} to {max}"
         ))),
     }
+}
+
+/// A program to run. Absolute, so neither `PATH` nor the working directory
+/// decides which file that is. It may be missing: `cargo run` on a machine
+/// without yt-dlp is a supported setup.
+fn binary(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &str,
+    default: &str,
+) -> Result<PathBuf, ConfigError> {
+    let raw = get(key).unwrap_or_else(|| default.into());
+    if !Path::new(&raw).is_absolute() {
+        return Err(err(format!("{key}={raw:?} must be an absolute path")));
+    }
+    Ok(raw.into())
 }
 
 /// Same truthy words as the legacy app, but anything unrecognised is an
@@ -276,6 +306,9 @@ mod tests {
         assert_eq!(c.max_download_bytes, 600 * 1024 * 1024);
         assert_eq!(c.maintenance_interval, Duration::from_secs(900));
         assert!(!c.disable_workers);
+        assert_eq!(c.ytdlp_bin, Path::new("/usr/local/bin/yt-dlp"));
+        assert_eq!(c.deno_bin, Path::new("/usr/local/bin/deno"));
+        assert_eq!(c.ffmpeg_bin, Path::new("/usr/bin/ffmpeg"));
         assert!(c.images_dir.is_dir() && c.videos_dir.is_dir());
         assert!(
             !format!("{c:?}").contains(&c.secret_key),
@@ -296,6 +329,9 @@ mod tests {
             ("FRAMEIT_DISABLE_WORKERS", "2"),
             ("FRAMEIT_BIND", "nowhere"),
             ("SECRET_KEY", "short"),
+            ("YTDLP_BIN", "yt-dlp"),
+            ("DENO_BIN", "./deno"),
+            ("FFMPEG_BIN", "bin/ffmpeg"),
         ] {
             let e = load(tmp.path(), &[(k, v)]).unwrap_err();
             assert!(e.0.contains(k), "{k}={v}: {e}");

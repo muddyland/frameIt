@@ -1,0 +1,12 @@
+# yt-dlp for the trailer cache, installed into the v2 image by Dockerfile.v2.
+
+# Deliberately unpinned: YouTube changes regularly break older releases, so
+# this one needs to track upstream. The scheduled CI job server:yt-dlp exists
+# to catch a breaking release before a frame does.
+yt-dlp
+
+# The JavaScript that solves YouTube's challenges, run in deno. Pinned, because
+# it is code that yt-dlp executes. yt-dlp refuses a version whose major.minor
+# isn't the one it was released with; server:yt-dlp fails when that happens,
+# and then this pin moves.
+yt-dlp-ejs==0.9.0
