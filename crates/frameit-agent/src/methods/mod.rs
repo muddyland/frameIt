@@ -67,7 +67,8 @@ impl Ctx {
         }
     }
 
-    /// Claims the single apt slot; `None` if an `apt.*` is already running.
+    /// Claims the single apt slot; `None` if an `apt.*` or an update is
+    /// running, or a restart is about to end this process.
     pub fn try_apt(self: &Arc<Self>) -> Option<Slot> {
         Slot::claim(self, |c| &c.apt_running)
     }
@@ -93,6 +94,17 @@ impl Slot {
                 ctx: Arc::clone(ctx),
                 flag,
             })
+    }
+
+    /// Keeps the slot claimed for as long as this process lives.
+    fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl std::fmt::Debug for Slot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Slot")
     }
 }
 
@@ -161,6 +173,10 @@ pub enum After {
 pub struct Done {
     pub result: Result<Value, ErrorBody>,
     pub after: After,
+    /// The apt slot, with [`After::RestartAgent`] only. It travels with the
+    /// response to [`restart_self`]: if the connection is lost first, the
+    /// restart never happens and dropping this frees apt again.
+    pub apt: Option<Slot>,
 }
 
 impl Done {
@@ -173,6 +189,7 @@ impl Done {
             Ok(v) => Done {
                 result: Ok(v),
                 after,
+                apt: None,
             },
             Err(e) => Done::err(failed(format!("cannot encode result: {e}"))),
         }
@@ -182,6 +199,7 @@ impl Done {
         Done {
             result: Err(e),
             after: After::Nothing,
+            apt: None,
         }
     }
 
@@ -241,13 +259,21 @@ pub async fn call(ctx: &Arc<Ctx>, call: Call, lines: Option<mpsc::Sender<String>
         ),
         Call::SystemServices(_) => Done::from(system::services(ctx).await),
         Call::SystemServiceRestart(p) if p.name == frameit_proto::ServiceName::FrameitAgent => {
-            Done::then(
-                &frameit_proto::ServiceRestartResult {
-                    ok: true,
-                    output: "restarting frameit-agent".into(),
-                },
-                After::RestartAgent,
-            )
+            // systemd's default KillMode stops everything in the unit's
+            // cgroup, a running apt included. Same guard as agent.update.
+            let Some(slot) = ctx.try_apt() else {
+                return Done::err(busy("an apt command is running; restart afterwards"));
+            };
+            Done {
+                apt: Some(slot),
+                ..Done::then(
+                    &frameit_proto::ServiceRestartResult {
+                        ok: true,
+                        output: "restarting frameit-agent".into(),
+                    },
+                    After::RestartAgent,
+                )
+            }
         }
         Call::SystemServiceRestart(p) => Done::from(system::restart(ctx, p.name).await),
         Call::KioskReload(_) => Done::from(system::kiosk_reload(ctx).await),
@@ -276,14 +302,23 @@ pub async fn run_apt(
 }
 
 /// Restarts this agent's own unit; called after the response is sent.
-pub async fn restart_self(ctx: &Ctx) {
+///
+/// From here on the apt slot is never released: systemd may stop this process
+/// at any moment, and would take an apt started now with it. That includes a
+/// systemctl that failed or timed out, since the restart may still be queued.
+/// After a failure `apt.*`, `agent.update` and another restart therefore answer
+/// `busy` until the process is restarted some other way.
+pub async fn restart_self(ctx: &Ctx, apt: Slot) {
+    apt.keep();
     let cmd = system::restart_cmd(frameit_proto::ServiceName::FrameitAgent);
     match ctx.exec.run(cmd).await {
         Ok(out) if out.success() => {}
         Ok(out) => {
-            tracing::error!(code = out.code, stderr = %out.stderr.trim(), "restarting frameit-agent failed")
+            tracing::error!(code = out.code, stderr = %out.stderr.trim(), "restarting frameit-agent failed; apt stays blocked until it restarts")
         }
-        Err(e) => tracing::error!(error = %e, "restarting frameit-agent failed"),
+        Err(e) => {
+            tracing::error!(error = %e, "restarting frameit-agent failed; apt stays blocked until it restarts")
+        }
     }
 }
 

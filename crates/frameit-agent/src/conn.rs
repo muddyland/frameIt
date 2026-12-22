@@ -27,7 +27,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::config::{self, Paths, State};
-use crate::methods::{self, After, Ctx, apt, system};
+use crate::methods::{self, After, Ctx, Slot, apt, system};
 
 pub type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -127,7 +127,7 @@ pub enum Outcome {
 /// Something a request task hands back to the connection.
 enum Out {
     Frame(AgentMessage),
-    Done(Response, After),
+    Done(Response, After, Option<Slot>),
 }
 
 pub struct Agent {
@@ -301,7 +301,7 @@ impl Agent {
                             return Outcome::Lost;
                         }
                     }
-                    Out::Done(resp, after) => {
+                    Out::Done(resp, after, apt) => {
                         cancels.remove(&resp.id);
                         let sent = send(&mut ws, &AgentMessage::Response(resp)).await;
                         match after {
@@ -314,8 +314,10 @@ impl Agent {
                                 });
                             }
                             After::RestartAgent => {
-                                let ctx = Arc::clone(&self.ctx);
-                                tokio::spawn(async move { methods::restart_self(&ctx).await });
+                                if let Some(slot) = apt {
+                                    let ctx = Arc::clone(&self.ctx);
+                                    tokio::spawn(async move { methods::restart_self(&ctx, slot).await });
+                                }
                             }
                             After::Exit => {
                                 let _ = ws.close(None).await;
@@ -428,7 +430,7 @@ impl Agent {
                 let done = methods::run_apt(&ctx, slot, op, Some(lines_tx)).await;
                 let _ = forward.await;
                 let _ = out
-                    .send(Out::Done(response(id, done.result), done.after))
+                    .send(Out::Done(response(id, done.result), done.after, done.apt))
                     .await;
             });
             return None;
@@ -444,7 +446,7 @@ impl Agent {
                 notify.notify_one();
             }
             let _ = out
-                .send(Out::Done(response(id, done.result), done.after))
+                .send(Out::Done(response(id, done.result), done.after, done.apt))
                 .await;
         });
         None

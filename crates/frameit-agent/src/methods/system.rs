@@ -206,7 +206,7 @@ mod tests {
     use crate::exec::FakeReply;
     use crate::methods::testing::{argv, ctx};
     use crate::methods::{After, call};
-    use frameit_proto::Call;
+    use frameit_proto::{Call, ErrorCode};
     use serde_json::json;
 
     fn write(root: &std::path::Path, rel: &str, body: &str) {
@@ -320,6 +320,58 @@ mod tests {
         assert_eq!(done.result.unwrap()["ok"], json!(true));
         assert_eq!(done.after, After::RestartAgent);
         assert!(log.take().is_empty(), "the restart runs after the response");
+    }
+
+    fn restart_call(name: &str) -> Call {
+        Call::parse("system.service_restart", json!({"name": name})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn restart_agent_is_busy_while_apt_runs() {
+        let (c, log, _dir) = ctx(|_| FakeReply::ok(""));
+        let apt = c.try_apt().unwrap();
+        let done = call(&c, restart_call("frameit-agent"), None).await;
+        assert_eq!(done.result.unwrap_err().code, ErrorCode::Busy);
+        assert_eq!(done.after, After::Nothing);
+        assert!(log.take().is_empty(), "no systemctl");
+
+        // The kiosk is another unit: restarting it can't touch apt.
+        let done = call(&c, restart_call("frameit-ui"), None).await;
+        assert_eq!(done.result.unwrap()["ok"], json!(true));
+        assert_eq!(log.take().len(), 1);
+
+        drop(apt);
+        let done = call(&c, restart_call("frameit-agent"), None).await;
+        assert_eq!(done.result.unwrap()["ok"], json!(true));
+        assert_eq!(done.after, After::RestartAgent);
+    }
+
+    #[tokio::test]
+    async fn a_restart_keeps_apt_out_for_good() {
+        // Also when systemctl fails: the restart may still be queued.
+        for code in [0, 1] {
+            let (c, log, _dir) = ctx(move |_| FakeReply::exit(code, "", ""));
+            let done = call(&c, restart_call("frameit-agent"), None).await;
+            let apt = Call::parse("apt.upgrade", json!({})).unwrap();
+            let busy = call(&c, apt.clone(), None).await;
+            assert_eq!(busy.result.unwrap_err().code, ErrorCode::Busy);
+
+            crate::methods::restart_self(&c, done.apt.unwrap()).await;
+            assert_eq!(log.take().len(), 1, "only systemctl ran");
+            let busy = call(&c, apt, None).await;
+            assert_eq!(busy.result.unwrap_err().code, ErrorCode::Busy);
+            assert!(log.take().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_that_never_ran_frees_apt() {
+        // The connection died before the response was handled.
+        let (c, _log, _dir) = ctx(|_| FakeReply::ok(""));
+        let done = call(&c, restart_call("frameit-agent"), None).await;
+        assert!(c.try_apt().is_none());
+        drop(done);
+        assert!(c.try_apt().is_some());
     }
 
     #[tokio::test]

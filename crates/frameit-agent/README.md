@@ -71,4 +71,7 @@ the list). The sudo rules the installer writes must match them:
 A command that runs into its timeout gets SIGTERM (sudo relays it), 5 seconds
 to finish, then SIGKILL. apt is the exception: it has no timeout and the agent
 never signals it. Until it exits, further `apt.*` and `agent.update` requests
-are answered `busy`.
+are answered `busy`, and so is `system.service_restart` of `frameit-agent`:
+systemd would stop apt along with the agent. Restarting `frameit-ui` stays
+allowed. A crash of the agent, or a `systemctl restart frameit-agent` by hand,
+is not guarded.
