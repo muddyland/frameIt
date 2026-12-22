@@ -9,6 +9,7 @@ import DashboardView from './views/DashboardView.vue';
 import LoginView from './views/LoginView.vue';
 import NotFoundView from './views/NotFoundView.vue';
 import PlaceholderView from './views/PlaceholderView.vue';
+import SettingsView from './views/SettingsView.vue';
 import SetupView from './views/SetupView.vue';
 
 declare module 'vue-router' {
@@ -41,7 +42,7 @@ export function createAdminRouter(history: RouterHistory = createWebHistory('/ad
           { path: 'posters', name: 'posters', component: PlaceholderView, meta: { title: 'Posters' } },
           { path: 'trailers', name: 'trailers', component: PlaceholderView, meta: { title: 'Trailers' } },
           { path: 'frames', name: 'frames', component: PlaceholderView, meta: { title: 'Frames' } },
-          { path: 'settings', name: 'settings', component: PlaceholderView, meta: { title: 'Settings' } },
+          { path: 'settings', name: 'settings', component: SettingsView, meta: { title: 'Settings' } },
           {
             path: ':pathMatch(.*)*',
             name: 'not-found',
