@@ -23,7 +23,9 @@ pub struct Inner {
     pub config: Config,
     pub keys: Keys,
     pub throttle: LoginThrottle,
-    pub hash_slots: Semaphore,
+    /// Arc so a request can hand its permit to a `spawn_blocking` task and
+    /// keep the slot for as long as the hash runs (see `auth.rs`).
+    pub hash_slots: Arc<Semaphore>,
     pub assets: Arc<dyn AssetSource>,
 }
 
@@ -45,7 +47,7 @@ impl AppState {
             config,
             keys,
             throttle: LoginThrottle::default(),
-            hash_slots: Semaphore::new(HASH_SLOTS),
+            hash_slots: Arc::new(Semaphore::new(HASH_SLOTS)),
             assets,
         })))
     }
