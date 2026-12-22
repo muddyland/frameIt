@@ -682,8 +682,9 @@ async fn a_hung_up_login_keeps_its_slot_until_the_hash_finishes() {
     s.admin().await;
     // A slow legacy hash (256 MiB scrypt, the server's memory ceiling) so the
     // check is still running when the request is aborted. Made by real
-    // werkzeug 3.1.8 for the password below, like fixtures/werkzeug_hashes.tsv.
-    let slow_hash = "scrypt:262144:8:1$cmb3MCqt3svOGEFc$69302af12c12ed2da01497d9d0099054671d59e65c6beacbd8e855a0ac39eb3f7eab89b5d21463f6582f41b014b78eb382db3525e05aba7865b3309fc4990560";
+    // werkzeug 3.1.8 for PASSWORD, which the login below sends, like
+    // fixtures/werkzeug_hashes.tsv.
+    let slow_hash = "scrypt:262144:8:1$TxkzaM0TTTjS9Ekf$47bb58f1c0e46c56172043644786a91886af945362f81480daed1057dde535a5d6125a1f8d5e92f932109beb0ffd885d0117c378621d7730316189ace307b2d6";
     sqlx::query("UPDATE admin_user SET password_hash = ?")
         .bind(slow_hash)
         .execute(&s.state.db.write)
@@ -696,7 +697,7 @@ async fn a_hung_up_login_keeps_its_slot_until_the_hash_finishes() {
         let req = Request::post("/api/auth/login")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                json!({ "username": ADMIN, "password": "***" }).to_string(),
+                json!({ "username": ADMIN, "password": PASSWORD }).to_string(),
             ))
             .unwrap();
         app.oneshot(req).await.unwrap()
@@ -722,6 +723,11 @@ async fn a_hung_up_login_keeps_its_slot_until_the_hash_finishes() {
 
     // And the slot comes back once the hash finishes.
     wait_for_free_permits(&s, HASH_SLOTS, std::time::Duration::from_secs(120)).await;
+
+    // The hash is for PASSWORD, so with the slot back a correct password
+    // logs in; this fails if the stored hash does not match what is sent.
+    let (_, r) = s.login(PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK);
 }
 
 // ── API tokens ─────────────────────────────────────────────────────────────
