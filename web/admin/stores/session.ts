@@ -66,7 +66,7 @@ export const useSessionStore = defineStore('session', () => {
 
   /** Ends every other session; this one continues on a new cookie and token. */
   async function changePassword(current: string, next: string) {
-    signedIn(await api.post<SignedIn>('/auth/password', { current, new: next }));
+    signedIn(await api.replaceSession<SignedIn>('/auth/password', { current, new: next }));
   }
 
   return {

@@ -2,6 +2,7 @@ import { flushPromises, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { api } from './api/client';
+import { useSessionStore } from './stores/session';
 import {
   FIRST_RUN,
   json,
@@ -176,5 +177,53 @@ describe('the account menu', () => {
     expect(api.csrf).toBe('token-2');
     expect(wrapper.find('form').exists()).toBe(false);
     expect(wrapper.get('[data-test="toast"]').text()).toContain('Password changed');
+  });
+});
+
+/** The server ends the old session before the browser has the new one, so a poll can fail in between. */
+describe('a request that gets its 401 before the password change is answered', () => {
+  const unauth = () => json({ detail: 'not authenticated' }, 401);
+
+  /** `/posters` with `/x` already refused and the password answer still held back. */
+  async function crossing(x: Handler) {
+    let release!: (r: Response) => void;
+    const { calls, router } = await open('/posters', {
+      'GET /auth/session': () => json(SIGNED_IN),
+      'POST /auth/password': () => new Promise<Response>((resolve) => (release = resolve)),
+      'GET /x': x,
+    });
+    const change = useSessionStore().changePassword('old password', 'new password');
+    const poll = api.get('/x');
+    // The tests await these after the release; until then a rejection is not unhandled.
+    change.catch(() => {});
+    poll.catch(() => {});
+    await flushPromises();
+    expect(calls.filter((c) => c.path === '/x')).toHaveLength(1);
+    return { calls, router, change, poll, release };
+  }
+
+  it('is sent again on the new session, and the user stays where they were', async () => {
+    let n = 0;
+    const t = await crossing(() => (n++ === 0 ? unauth() : json({ ok: true })));
+    t.release(json(answer));
+    await t.change;
+    await flushPromises();
+    expect(t.router.currentRoute.value.fullPath).toBe('/posters');
+    expect(wrapper.find('[data-test="toast"]').exists()).toBe(false);
+    expect(api.csrf).toBe('token-2');
+    expect(useSessionStore().user?.username).toBe('muddy');
+    await expect(t.poll).resolves.toEqual({ ok: true });
+  });
+
+  it('still leads to login when the password change fails', async () => {
+    const t = await crossing(unauth);
+    t.release(json({ detail: 'current password is incorrect' }, 400));
+    await expect(t.change).rejects.toMatchObject({ status: 400 });
+    await expect(t.poll).rejects.toMatchObject({ status: 401 });
+    await flushPromises();
+    expect(t.calls.filter((c) => c.path === '/x')).toHaveLength(1);
+    expect(t.router.currentRoute.value.fullPath).toBe('/login?redirect=/posters');
+    expect(wrapper.get('[data-test="toast"]').text()).toContain('You were signed out');
+    expect(api.csrf).toBeNull();
   });
 });

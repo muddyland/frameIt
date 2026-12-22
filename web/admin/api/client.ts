@@ -39,6 +39,12 @@ export interface RequestOptions {
    * belongs to the form, not to the global "you were signed out" handling.
    */
   signIn?: boolean;
+  /**
+   * This request replaces the session, or the replacement may be waiting for
+   * it. Its own 401 never waits for the replacement (see `send`): that would
+   * be waiting for itself.
+   */
+  sessionChange?: boolean;
 }
 
 export class ApiClient {
@@ -48,6 +54,8 @@ export class ApiClient {
   onUnauthorized: () => void = () => {};
 
   private refreshing: Promise<boolean> | null = null;
+  /** The [`replaceSession`] under way. When it succeeds, `csrf` already holds the new token. */
+  private replacing: Promise<unknown> | null = null;
 
   get<T>(path: string, opts?: RequestOptions) {
     return this.request<T>('GET', path, opts);
@@ -106,9 +114,30 @@ export class ApiClient {
 
   /** `GET /auth/session`, keeping the CSRF token it returns. */
   async loadSession(): Promise<Session> {
-    const session = await this.get<Session>('/auth/session', { timeoutMs: 15_000 });
+    const session = await this.get<Session>('/auth/session', {
+      timeoutMs: 15_000,
+      sessionChange: true,
+    });
     this.csrf = session.csrf;
     return session;
+  }
+
+  /**
+   * A POST that ends the current session and answers with its successor, whose
+   * CSRF token is kept. The server refuses the old cookie before that answer
+   * gets here, so until it does, a 401 on any other request proves nothing.
+   */
+  async replaceSession<T extends { csrf: string }>(path: string, body: unknown): Promise<T> {
+    const replacing = this.post<T>(path, body, { sessionChange: true }).then((answer) => {
+      this.csrf = answer.csrf;
+      return answer;
+    });
+    this.replacing = replacing;
+    try {
+      return await replacing;
+    } finally {
+      if (this.replacing === replacing) this.replacing = null;
+    }
   }
 
   /**
@@ -134,7 +163,11 @@ export class ApiClient {
           throw err;
         }
         // The session was replaced while this request was on its way (a poll
-        // crossing a password change). The 401 is about the old cookie.
+        // crossing a password change). The 401 is about the old cookie. It can
+        // arrive before the new token does, so let a replacement finish first.
+        if (err.status === 401 && !opts.signIn && !opts.sessionChange && this.replacing) {
+          await settled(this.replacing, opts.signal);
+        }
         if (err.status === 401 && !opts.signIn && this.csrf !== null && this.csrf !== sentWith) {
           continue;
         }
@@ -196,6 +229,18 @@ function withTimeout({ signal, timeoutMs }: RequestOptions): AbortSignal | undef
   if (timeoutMs === undefined) return signal;
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+/** Waits for `p` to succeed or fail, no matter which. Throws if `signal` aborts first. */
+async function settled(p: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  let stop = () => {};
+  const aborted = new Promise<void>((resolve) => {
+    stop = resolve;
+    signal?.addEventListener('abort', stop);
+  });
+  if (!signal?.aborted) await Promise.race([p.catch(() => {}), aborted]);
+  signal?.removeEventListener('abort', stop);
+  if (signal?.aborted) throw abortError(signal);
 }
 
 /** What to throw for an aborted request: our own timeout is an error to show, the caller's abort isn't. */
