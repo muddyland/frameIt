@@ -18,9 +18,43 @@ export interface SignedIn {
   csrf: string;
 }
 
-/** The part of `GET /settings` the shell needs; #13 owns the rest. */
+/**
+ * `GET /settings`: the whole settings row. `signal_poll_seconds` is the legacy
+ * "frame command poll"; v2 frames get commands over SSE, so nothing shows or
+ * sends it (#13). The server answers PATCH with the same shape.
+ */
 export interface Settings {
+  default_title_above: string;
+  default_title_below: string;
+  default_interval_seconds: number;
+  default_rotation: number;
+  default_content_mode: 'pool' | 'pinned';
+  default_pinned_type: string;
+  default_pinned_id: number | null;
+  pool_order: 'random' | 'sequential';
+  trailer_weight_percent: number | null;
   dashboard_refresh_seconds: number;
+  signal_poll_seconds: number;
+  log_retention_days: number | null;
+  default_title_above_options: string;
+  default_title_below_options: string;
+  /** Whether a Now Playing webhook token exists. The token itself is never returned. */
+  now_playing_token_set: boolean;
+  now_playing_stale_seconds: number;
+}
+
+/** One row of `GET /api-tokens`. `prefix` is the first characters of the token, for display. */
+export interface ApiToken {
+  id: number;
+  name: string;
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+/** `POST /api-tokens` answers 201 with the row plus the token, shown exactly once. */
+export interface CreatedApiToken extends ApiToken {
+  token: string;
 }
 
 /** What a frame showed last. */

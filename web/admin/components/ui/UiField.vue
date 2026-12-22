@@ -6,6 +6,9 @@ import { computed, useId } from 'vue';
  * (`type`, `autocomplete`, `required`, …) go to the input. For another kind of
  * control, use the default slot and give the control the slot's `id` and
  * `describedby`.
+ *
+ * The model is `string | number` because a `type="number"` input emits a number
+ * through v-model; text-like inputs emit strings.
  */
 defineOptions({ inheritAttrs: false });
 const { label, hint = '', error = '' } = defineProps<{
@@ -13,7 +16,7 @@ const { label, hint = '', error = '' } = defineProps<{
   hint?: string;
   error?: string;
 }>();
-const model = defineModel<string>({ default: '' });
+const model = defineModel<string | number>({ default: '' });
 
 const id = useId();
 const describedby = computed(() => (error || hint ? `${id}-note` : undefined));
