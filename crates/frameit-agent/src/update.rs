@@ -43,7 +43,7 @@ pub async fn apply(ctx: &Arc<Ctx>, p: &AgentUpdateParams) -> Result<MessageResul
     // The update ends with the process exiting, which would take a running
     // apt with it; killing apt mid-upgrade is what the contract avoids. Holding
     // the apt slot for the whole update also keeps a new apt from starting.
-    let Some(_apt) = ctx.try_apt() else {
+    let Some(apt) = ctx.try_block_apt() else {
         return Err(busy("an apt command is running; update afterwards"));
     };
     let url = same_origin(&ctx.server, &p.url)?;
@@ -70,6 +70,10 @@ pub async fn apply(ctx: &Arc<Ctx>, p: &AgentUpdateParams) -> Result<MessageResul
         let _ = fs::remove_file(&new);
         failed(format!("cannot install the update: {e}"))
     })?;
+    // From here the process is bound to exit, but only once the connection has
+    // handled the response. Kept here rather than handed on with the result:
+    // that is dropped if the connection dies first, which would let an apt in.
+    apt.keep();
     tracing::info!(version = %p.version, "agent updated; exiting so systemd starts the new version");
     Ok(MessageResult {
         message: format!("updated to {}; restarting", p.version),
@@ -256,6 +260,35 @@ mod tests {
             apply(&c, &p).await.unwrap_err().code,
             frameit_proto::ErrorCode::Failed
         );
+        assert!(c.try_apt().is_some(), "a failed update frees apt");
         drop(dir);
+    }
+
+    #[tokio::test]
+    async fn a_successful_update_keeps_apt_out_for_good() {
+        let body = b"new";
+        let app =
+            axum::Router::new().route("/agent", axum::routing::get(move || async { &body[..] }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (mut c, _log, _dir) =
+            crate::methods::testing::ctx(|_| crate::exec::FakeReply::default());
+        Arc::get_mut(&mut c).unwrap().server = Url::parse(&format!("http://{addr}")).unwrap();
+        fs::write(&c.exe, b"old").unwrap();
+        let p = AgentUpdateParams {
+            version: "2.0.1+abc".into(),
+            url: "/agent".into(),
+            sha256: hex(&Sha256::digest(body)),
+            size: body.len() as u64,
+        };
+        let done = crate::methods::call(&c, frameit_proto::Call::AgentUpdate(p), None).await;
+        assert!(done.result.is_ok(), "{done:?}");
+        assert_eq!(done.after, crate::methods::After::Exit);
+        assert_eq!(fs::read(&c.exe).unwrap(), body);
+        assert!(c.try_apt().is_none(), "the process is about to exit");
+        // The connection died before it handled the response.
+        drop(done);
+        assert!(c.try_apt().is_none(), "the process still exits");
     }
 }

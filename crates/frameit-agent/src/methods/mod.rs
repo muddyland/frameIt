@@ -12,13 +12,12 @@ pub mod system;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use frameit_proto::{Call, ErrorBody, ErrorCode};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use url::Url;
 
 use crate::exec::{Exec, ExecError};
@@ -39,8 +38,8 @@ pub struct Ctx {
     pub exe: PathBuf,
     /// How long `system.reboot` waits after replying.
     pub reboot_delay: Duration,
-    apt_running: AtomicBool,
-    update_running: AtomicBool,
+    apt: watch::Sender<Claim>,
+    update: watch::Sender<Claim>,
 }
 
 impl Ctx {
@@ -62,42 +61,85 @@ impl Ctx {
             server,
             exe,
             reboot_delay: Duration::from_secs(2),
-            apt_running: AtomicBool::new(false),
-            update_running: AtomicBool::new(false),
+            apt: watch::Sender::new(Claim::Free),
+            update: watch::Sender::new(Claim::Free),
         }
     }
 
-    /// Claims the single apt slot; `None` if an `apt.*` or an update is
-    /// running, or a restart is about to end this process.
+    /// Claims the single apt slot to run apt; `None` if an `apt.*` or an
+    /// update is running, or this process is about to end.
     pub fn try_apt(self: &Arc<Self>) -> Option<Slot> {
-        Slot::claim(self, |c| &c.apt_running)
+        Slot::claim(self, |c| &c.apt, Claim::Running)
+    }
+
+    /// Claims the same slot to keep apt out, for something that ends this
+    /// process. [`Ctx::apt_finished`] doesn't wait for this one.
+    pub fn try_block_apt(self: &Arc<Self>) -> Option<Slot> {
+        Slot::claim(self, |c| &c.apt, Claim::Blocked)
     }
 
     /// Claims the single update slot.
     pub fn try_update(self: &Arc<Self>) -> Option<Slot> {
-        Slot::claim(self, |c| &c.update_running)
+        Slot::claim(self, |c| &c.update, Claim::Running)
     }
+
+    /// Whether an apt command holds the slot.
+    pub fn apt_running(&self) -> bool {
+        *self.apt.borrow() == Claim::Running
+    }
+
+    /// Returns once no apt command is running. A slot that only keeps apt out
+    /// doesn't count: a restart never gives it back, so waiting for that
+    /// would never end, and no apt can be running then.
+    pub async fn apt_finished(&self) {
+        // Only fails when the sender is gone, and `self` owns it.
+        let _ = self
+            .apt
+            .subscribe()
+            .wait_for(|c| *c != Claim::Running)
+            .await;
+    }
+}
+
+/// Who holds a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    Free,
+    /// The command the slot is for.
+    Running,
+    /// Nothing runs; the slot is held so that nothing starts.
+    Blocked,
 }
 
 /// A held apt or update slot, released on drop (also when the task panics).
 pub struct Slot {
     ctx: Arc<Ctx>,
-    flag: fn(&Ctx) -> &AtomicBool,
+    slot: fn(&Ctx) -> &watch::Sender<Claim>,
 }
 
 impl Slot {
-    fn claim(ctx: &Arc<Ctx>, flag: fn(&Ctx) -> &AtomicBool) -> Option<Slot> {
-        flag(ctx)
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Slot {
+    fn claim(
+        ctx: &Arc<Ctx>,
+        slot: fn(&Ctx) -> &watch::Sender<Claim>,
+        claim: Claim,
+    ) -> Option<Slot> {
+        // The closure runs under the channel's lock: check and claim are one step.
+        slot(ctx)
+            .send_if_modified(|c| {
+                let free = *c == Claim::Free;
+                if free {
+                    *c = claim;
+                }
+                free
+            })
+            .then(|| Slot {
                 ctx: Arc::clone(ctx),
-                flag,
+                slot,
             })
     }
 
     /// Keeps the slot claimed for as long as this process lives.
-    fn keep(self) {
+    pub(crate) fn keep(self) {
         std::mem::forget(self);
     }
 }
@@ -110,7 +152,7 @@ impl std::fmt::Debug for Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        (self.flag)(&self.ctx).store(false, Ordering::Release);
+        (self.slot)(&self.ctx).send_replace(Claim::Free);
     }
 }
 
@@ -261,7 +303,7 @@ pub async fn call(ctx: &Arc<Ctx>, call: Call, lines: Option<mpsc::Sender<String>
         Call::SystemServiceRestart(p) if p.name == frameit_proto::ServiceName::FrameitAgent => {
             // systemd's default KillMode stops everything in the unit's
             // cgroup, a running apt included. Same guard as agent.update.
-            let Some(slot) = ctx.try_apt() else {
+            let Some(slot) = ctx.try_block_apt() else {
                 return Done::err(busy("an apt command is running; restart afterwards"));
             };
             Done {

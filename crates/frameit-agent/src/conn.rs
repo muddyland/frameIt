@@ -138,6 +138,8 @@ pub struct Agent {
     /// Set once an update has replaced the binary, even if the connection
     /// died before the response went out: the process must still exit.
     updated: Arc<AtomicBool>,
+    /// Woken when the connection an update came in on was gone by the time it
+    /// finished, so nothing else is left to act on it.
     updated_notify: Arc<Notify>,
 }
 
@@ -157,6 +159,10 @@ impl Agent {
     /// stops making sense (`Err`). A rejected credential is retried every
     /// [`Options::rejected_retry`], and the state file is never deleted: the
     /// fix is to re-enroll, which rewrites it, and the next attempt reads it.
+    ///
+    /// Returning ends the process, and systemd's default `KillMode` then stops
+    /// a running apt too. So a state file that names another server is acted on
+    /// only once apt has exited; until then the agent stays disconnected.
     pub async fn run(&self) -> Result<(), String> {
         let mut state = State::load(&self.paths.state_file())?;
         let server = state.server()?;
@@ -176,6 +182,13 @@ impl Agent {
             match State::load(&self.paths.state_file()) {
                 Ok(s) if s.server_url == state.server_url => state = s,
                 Ok(_) => {
+                    // No session is open, so no new apt can start meanwhile.
+                    if self.ctx.apt_running() {
+                        tracing::info!(
+                            "state.json now names another server; restarting once apt has finished"
+                        );
+                        self.ctx.apt_finished().await;
+                    }
                     return Err(
                         "state.json now names another server; restarting to pick it up".into(),
                     );
@@ -199,6 +212,11 @@ impl Agent {
                     Outcome::Lost
                 }
             };
+            // The response of a finished update may have been queued when the
+            // connection died. Don't sit out the backoff first.
+            if self.updated.load(Ordering::Acquire) {
+                return Ok(());
+            }
             let wait = match outcome {
                 Outcome::Updated => return Ok(()),
                 Outcome::Rejected => {
@@ -329,6 +347,11 @@ impl Agent {
                         }
                     }
                 },
+                // An update that came in on an earlier connection.
+                () = self.updated_notify.notified() => {
+                    let _ = ws.close(None).await;
+                    return Outcome::Updated;
+                }
                 _ = heartbeat.tick() => {
                     if last_rx.elapsed() > every * 3 {
                         tracing::warn!("nothing from the server for 3 heartbeats; reconnecting");
@@ -441,13 +464,17 @@ impl Agent {
         tokio::spawn(async move {
             let _permit = permit;
             let done = methods::call(&ctx, call, None).await;
-            if done.after == After::Exit {
+            let exit = done.after == After::Exit;
+            if exit {
                 updated.store(true, Ordering::Release);
-                notify.notify_one();
             }
-            let _ = out
+            let sent = out
                 .send(Out::Done(response(id, done.result), done.after, done.apt))
                 .await;
+            // Only then: a live connection sends the response before it exits.
+            if exit && sent.is_err() {
+                notify.notify_one();
+            }
         });
         None
     }
