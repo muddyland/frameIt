@@ -31,7 +31,7 @@ use frameit_proto::{AgentUpdateParams, ErrorBody, MAX_AGENT_SIZE, MessageResult}
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use super::methods::{Ctx, busy, failed};
+use super::methods::{APT_SLOT_HELD, Ctx, busy, failed};
 
 /// The whole download, start to end.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -44,7 +44,9 @@ pub async fn apply(ctx: &Arc<Ctx>, p: &AgentUpdateParams) -> Result<MessageResul
     // apt with it; killing apt mid-upgrade is what the contract avoids. Holding
     // the apt slot for the whole update also keeps a new apt from starting.
     let Some(apt) = ctx.try_block_apt() else {
-        return Err(busy("an apt command is running; update afterwards"));
+        return Err(busy(format!(
+            "{APT_SLOT_HELD}. Try the update again once it has cleared"
+        )));
     };
     let url = same_origin(&ctx.server, &p.url)?;
     if p.size > MAX_AGENT_SIZE {

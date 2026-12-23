@@ -267,6 +267,13 @@ pub fn busy(message: impl Into<String>) -> ErrorBody {
     }
 }
 
+/// Why the apt slot can't be claimed, for every `busy` answer about it. It
+/// names all holders, because a failed agent restart keeps the slot with no apt
+/// running: told only about apt, the admin would wait for something that never
+/// ends.
+pub const APT_SLOT_HELD: &str = "apt is already running, or the agent is updating or restarting; \
+     if this doesn't clear, reboot the Pi";
+
 impl From<ExecError> for ErrorBody {
     fn from(e: ExecError) -> Self {
         let code = match e {
@@ -304,7 +311,9 @@ pub async fn call(ctx: &Arc<Ctx>, call: Call, lines: Option<mpsc::Sender<String>
             // systemd's default KillMode stops everything in the unit's
             // cgroup, a running apt included. Same guard as agent.update.
             let Some(slot) = ctx.try_block_apt() else {
-                return Done::err(busy("an apt command is running; restart afterwards"));
+                return Done::err(busy(format!(
+                    "{APT_SLOT_HELD}. Try the restart again once it has cleared"
+                )));
             };
             Done {
                 apt: Some(slot),
