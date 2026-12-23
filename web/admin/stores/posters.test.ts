@@ -1,0 +1,185 @@
+import { createPinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { Poster } from '../api/types';
+import { json, resetClient, serve, type Handler } from '../testing';
+import { usePostersStore } from './posters';
+
+function poster(over: Partial<Poster> = {}): Poster {
+  return {
+    id: 1,
+    filename: 'abc123.jpg',
+    url: '/images/abc123.jpg',
+    title_above: null,
+    title_below: null,
+    sort_order: 0,
+    active: true,
+    created_at: '2026-12-01T10:00:00Z',
+    ...over,
+  };
+}
+
+const POSTERS: Poster[] = [
+  poster({ id: 1, filename: 'one.jpg', url: '/images/one.jpg', title_above: 'Dune' }),
+  poster({ id: 2, filename: 'two.jpg', url: '/images/two.jpg', title_above: '', sort_order: 1 }),
+  poster({ id: 3, filename: 'three.jpg', url: '/images/three.jpg', sort_order: 2, active: false }),
+];
+
+function handlers(over: Record<string, Handler> = {}): Record<string, Handler> {
+  return {
+    'GET /posters': () => json(POSTERS),
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  resetClient();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('posters store', () => {
+  it('loads the library and keeps it when a later load fails', async () => {
+    let fail = false;
+    const calls = serve(
+      handlers({
+        'GET /posters': () => (fail ? json({ detail: 'boom' }, 500) : json(POSTERS)),
+      }),
+    );
+    const store = usePostersStore();
+    await store.load();
+    expect(store.posters).toHaveLength(3);
+    expect(store.error).toBeNull();
+
+    fail = true;
+    await store.load();
+    expect(store.posters).toHaveLength(3);
+    expect(store.error).toBe('boom');
+    expect(calls.filter((c) => c.path === '/posters')).toHaveLength(2);
+  });
+
+  it('sends one POST per file, with the titles and progress per file', async () => {
+    const uploaded = poster({ id: 4, filename: 'four.jpg', url: '/images/four.jpg' });
+    const calls = serve(
+      handlers({
+        'POST /posters': () => json(uploaded, 201),
+      }),
+    );
+    const store = usePostersStore();
+    await store.load();
+    const files = [
+      new File(['a'], 'a.jpg', { type: 'image/jpeg' }),
+      new File(['b'], 'b.png', { type: 'image/png' }),
+    ];
+    const progress: Array<[number, number]> = [];
+    const outcomes = await store.upload(
+      files,
+      { titleAbove: ' Banner ', titleBelow: '', active: true },
+      (done, total) => progress.push([done, total]),
+    );
+    expect(outcomes.map((o) => o.ok)).toEqual([true, true]);
+    expect(progress).toEqual([
+      [1, 2],
+      [2, 2],
+    ]);
+    const posts = calls.filter((c) => c.method === 'POST' && c.path === '/posters');
+    expect(posts).toHaveLength(2);
+    // The titles are trimmed; an empty one goes as an empty string, which the
+    // server reads as "use the default" on upload.
+    const first = posts[0].body as FormData;
+    expect((first.get('file') as File).name).toBe('a.jpg');
+    expect(first.get('title_above')).toBe('Banner');
+    expect(first.get('title_below')).toBe('');
+    expect(first.get('active')).toBe('true');
+    // The list is reloaded once after the batch.
+    expect(calls.filter((c) => c.path === '/posters' && c.method === 'GET')).toHaveLength(2);
+  });
+
+  it('reports a refused file without stopping the batch', async () => {
+    let n = 0;
+    const calls = serve(
+      handlers({
+        'POST /posters': () => {
+          n += 1;
+          return n === 1 ? json({ detail: 'that file is not a valid JPEG, PNG, WebP or GIF image' }, 400) : json(poster({ id: 5 }), 201);
+        },
+      }),
+    );
+    const store = usePostersStore();
+    await store.load();
+    const outcomes = await store.upload(
+      [new File(['a'], 'bad.txt'), new File(['b'], 'good.jpg')],
+      { titleAbove: '', titleBelow: '', active: true },
+    );
+    expect(outcomes).toEqual([
+      { name: 'bad.txt', ok: false, error: 'that file is not a valid JPEG, PNG, WebP or GIF image' },
+      { name: 'good.jpg', ok: true, error: null },
+    ]);
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/posters')).toHaveLength(2);
+  });
+
+  it('reorders locally while dragging, and sends the order when the drag ends', async () => {
+    const calls = serve(handlers({ 'POST /posters/reorder': () => json({ ok: true }) }));
+    const store = usePostersStore();
+    await store.load();
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 2, 3]);
+
+    store.previewMove(3, 0);
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
+    // Nothing sent yet while the drag is on.
+    expect(calls.some((c) => c.path === '/posters/reorder')).toBe(false);
+
+    await store.commitOrder();
+    const reorder = calls.find((c) => c.path === '/posters/reorder');
+    expect(reorder?.body).toEqual({ ids: [3, 1, 2] });
+
+    // A second commit with the same order sends nothing.
+    await store.commitOrder();
+    expect(calls.filter((c) => c.path === '/posters/reorder')).toHaveLength(1);
+  });
+
+  it('goes back to the server’s order when the reorder fails', async () => {
+    const calls = serve(
+      handlers({
+        'POST /posters/reorder': () => json({ detail: 'nope' }, 400),
+      }),
+    );
+    const store = usePostersStore();
+    await store.load();
+    store.previewMove(1, 2);
+    expect(store.posters?.map((p) => p.id)).toEqual([2, 3, 1]);
+    await expect(store.commitOrder()).rejects.toThrow('nope');
+    // The failed commit reloaded, so the grid shows the server's order again.
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 2, 3]);
+    expect(calls.filter((c) => c.path === '/posters/reorder')).toHaveLength(1);
+  });
+
+  it('patches a poster and keeps null and "" apart in the answer', async () => {
+    serve(
+      handlers({
+        'PATCH /posters/2': () => json(poster({ id: 2, title_above: null, title_below: '' })),
+      }),
+    );
+    const store = usePostersStore();
+    await store.load();
+    const updated = await store.patch(2, { title_above: null, title_below: '' });
+    expect(updated.title_above).toBeNull();
+    expect(store.posters?.find((p) => p.id === 2)?.title_above).toBeNull();
+    expect(store.posters?.find((p) => p.id === 2)?.title_below).toBe('');
+  });
+
+  it('deletes a poster from the list', async () => {
+    const calls = serve(
+      handlers({
+        'DELETE /posters/2': () => new Response(null, { status: 204 }),
+      }),
+    );
+    const store = usePostersStore();
+    await store.load();
+    await store.remove(2);
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 3]);
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/posters/2')).toBe(true);
+  });
+});

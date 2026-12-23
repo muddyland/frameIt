@@ -1,0 +1,143 @@
+import { defineStore } from 'pinia';
+import { ref } from 'vue';
+
+import { api, ApiError } from '../api/client';
+import type { Poster } from '../api/types';
+
+const POLL_TIMEOUT_MS = 15_000;
+
+/** What one file of an upload batch did. */
+export interface UploadOutcome {
+  name: string;
+  ok: boolean;
+  error: string | null;
+}
+
+/** Banner text for an upload: `null` uses the settings default, `""` is blank on purpose. */
+export interface PosterTitles {
+  title_above: string | null;
+  title_below: string | null;
+}
+
+/** What `PATCH /posters/{id}` may change; a missing key is left alone. */
+export type PosterChanges = Partial<PosterTitles> & { active?: boolean };
+
+/**
+ * The poster library (#12): the list, multi-file upload, drag-to-reorder and
+ * the per-poster edits. Unlike the frames store there is no polling — the
+ * list only changes through this page — so every mutation updates the list
+ * from the server's answer, and a failed reorder goes back to the server's
+ * order with a fresh load.
+ */
+export const usePostersStore = defineStore('posters', () => {
+  /** Null until the first answer; kept on a failed load so the grid survives a blip. */
+  const posters = ref<Poster[] | null>(null);
+  /** The last load failed; `posters` is the last good answer. */
+  const error = ref<string | null>(null);
+
+  /** The ids in the order the server last reported, for the reorder rollback. */
+  let serverOrder: number[] | null = null;
+
+  /** Loads the library. Sets `error` and resolves; the view shows the banner. */
+  async function load() {
+    try {
+      const list = await api.get<Poster[]>('/posters', { timeoutMs: POLL_TIMEOUT_MS });
+      posters.value = list;
+      serverOrder = list.map((p) => p.id);
+      error.value = null;
+    } catch (e) {
+      error.value = message(e);
+    }
+  }
+
+  /**
+   * Uploads one `POST /posters` per file — the server takes a single `file` —
+   * in order, reporting `done` of `total` after each. A refused file does not
+   * stop the batch; its error comes back in the outcome, per file. The list
+   * is reloaded once at the end.
+   */
+  async function upload(
+    files: File[],
+    meta: { titleAbove: string; titleBelow: string; active: boolean },
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<UploadOutcome[]> {
+    const outcomes: UploadOutcome[] = [];
+    for (const [i, file] of files.entries()) {
+      const body = new FormData();
+      body.append('file', file, file.name);
+      // An empty title means "use the default", as in the upload form of v1;
+      // only PATCH can store a deliberate blank.
+      body.append('title_above', meta.titleAbove.trim());
+      body.append('title_below', meta.titleBelow.trim());
+      body.append('active', meta.active ? 'true' : 'false');
+      try {
+        await api.post<Poster>('/posters', body);
+        outcomes.push({ name: file.name, ok: true, error: null });
+      } catch (e) {
+        outcomes.push({ name: file.name, ok: false, error: message(e) });
+      }
+      onProgress?.(i + 1, files.length);
+    }
+    await load();
+    return outcomes;
+  }
+
+  /**
+   * Moves one poster to a new index in the local list, for the live preview
+   * while dragging. Local only: [`commitOrder`] sends it, and a failure goes
+   * back to the server's order.
+   */
+  function previewMove(id: number, toIndex: number) {
+    const list = posters.value;
+    if (!list) return;
+    const from = list.findIndex((p) => p.id === id);
+    if (from < 0 || from === toIndex) return;
+    const next = [...list];
+    const [item] = next.splice(from, 1);
+    next.splice(Math.max(0, Math.min(toIndex, next.length)), 0, item);
+    posters.value = next;
+  }
+
+  /** Drops a preview that was never committed: back to the server's order. */
+  function cancelOrder() {
+    const list = posters.value;
+    if (!list || serverOrder === null) return;
+    const place = new Map(serverOrder.map((id, i) => [id, i]));
+    posters.value = [...list].sort((a, b) => (place.get(a.id) ?? 0) - (place.get(b.id) ?? 0));
+  }
+
+  /** Sends the current local order to `POST /posters/reorder`. Throws on failure; the list then holds the server's order. */
+  async function commitOrder() {
+    const list = posters.value;
+    if (!list || serverOrder === null) return;
+    const ids = list.map((p) => p.id);
+    if (ids.join(',') === serverOrder.join(',')) return;
+    try {
+      await api.post('/posters/reorder', { ids });
+      serverOrder = ids;
+    } catch (e) {
+      await load();
+      throw e;
+    }
+  }
+
+  /** Patches one poster and takes the row from the answer, so a null title and a blank one stay distinct. */
+  async function patch(id: number, changes: PosterChanges): Promise<Poster> {
+    const updated = await api.patch<Poster>(`/posters/${id}`, changes);
+    const list = posters.value;
+    if (list) posters.value = list.map((p) => (p.id === id ? updated : p));
+    return updated;
+  }
+
+  async function remove(id: number) {
+    await api.delete(`/posters/${id}`);
+    const list = posters.value;
+    if (list) posters.value = list.filter((p) => p.id !== id);
+  }
+
+  return { posters, error, load, upload, previewMove, cancelOrder, commitOrder, patch, remove };
+});
+
+function message(e: unknown): string {
+  return e instanceof ApiError ? e.message : String(e);
+}

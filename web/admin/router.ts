@@ -9,8 +9,10 @@ import DashboardView from './views/DashboardView.vue';
 import LoginView from './views/LoginView.vue';
 import NotFoundView from './views/NotFoundView.vue';
 import PlaceholderView from './views/PlaceholderView.vue';
+import PostersView from './views/PostersView.vue';
 import SettingsView from './views/SettingsView.vue';
 import SetupView from './views/SetupView.vue';
+import TrailersView from './views/TrailersView.vue';
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -39,8 +41,8 @@ export function createAdminRouter(history: RouterHistory = createWebHistory('/ad
         component: AppLayout,
         children: [
           { path: '', name: 'dashboard', component: DashboardView, meta: { title: 'Dashboard' } },
-          { path: 'posters', name: 'posters', component: PlaceholderView, meta: { title: 'Posters' } },
-          { path: 'trailers', name: 'trailers', component: PlaceholderView, meta: { title: 'Trailers' } },
+          { path: 'posters', name: 'posters', component: PostersView, meta: { title: 'Posters' } },
+          { path: 'trailers', name: 'trailers', component: TrailersView, meta: { title: 'Trailers' } },
           { path: 'frames', name: 'frames', component: PlaceholderView, meta: { title: 'Frames' } },
           { path: 'settings', name: 'settings', component: SettingsView, meta: { title: 'Settings' } },
           {

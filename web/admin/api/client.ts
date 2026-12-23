@@ -45,6 +45,8 @@ export interface RequestOptions {
    * be waiting for itself.
    */
   sessionChange?: boolean;
+  /** Told the status of a successful answer, where 200 and 201 mean different things. */
+  onStatus?: (status: number) => void;
 }
 
 export class ApiClient {
@@ -76,6 +78,7 @@ export class ApiClient {
   async request<T>(method: Method, path: string, opts: RequestOptions = {}): Promise<T> {
     const signal = withTimeout(opts);
     const res = await this.send(method, path, { ...opts, signal }, 'application/json');
+    opts.onStatus?.(res.status);
     if (res.status === 204) return undefined as T;
     try {
       return (await res.json()) as T;

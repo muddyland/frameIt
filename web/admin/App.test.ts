@@ -23,11 +23,11 @@ async function open(path: string, handlers: Record<string, Handler>) {
   return { calls, router: app.router };
 }
 
-async function submit(values: Record<string, string>) {
+async function submit(values: Record<string, string>, formSelector = 'form') {
   for (const [name, value] of Object.entries(values)) {
     await wrapper.get(`input[name="${name}"]`).setValue(value);
   }
-  await wrapper.get('form').trigger('submit');
+  await wrapper.get(formSelector).trigger('submit');
   await flushPromises();
 }
 
@@ -123,7 +123,12 @@ describe('setup', () => {
 });
 
 describe('the account menu', () => {
-  const base: Record<string, Handler> = { 'GET /auth/session': () => json(SIGNED_IN) };
+  // The route now renders the real page, so its list loads here too.
+  const base: Record<string, Handler> = {
+    'GET /auth/session': () => json(SIGNED_IN),
+    'GET /posters': () => json([]),
+    'GET /trailers': () => json([]),
+  };
 
   it('shows who is signed in and the server version', async () => {
     await open('/posters', {
@@ -165,17 +170,20 @@ describe('the account menu', () => {
     });
     await wrapper.get('[data-test="change-password"]').trigger('click');
     const form = { current: 'old password', new: 'new password', confirm: 'new password' };
-    await submit(form);
+    // The posters page behind the dialog has its own form; this one is the
+    // dialog's.
+    await submit(form, 'dialog form');
     expect(alertText()).toBe('Current password is incorrect.');
     expect(api.csrf).toBe('token-1');
 
     good = true;
-    await submit(form);
+    await submit(form, 'dialog form');
     const sent = calls.filter((c) => c.path === '/auth/password');
     expect(sent[1]?.body).toEqual({ current: 'old password', new: 'new password' });
     expect(sent[1]?.headers['X-CSRF-Token']).toBe('token-1');
     expect(api.csrf).toBe('token-2');
-    expect(wrapper.find('form').exists()).toBe(false);
+    // The dialog is gone; the posters page behind it keeps its own upload form.
+    expect(wrapper.find('input[name="current"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="toast"]').text()).toContain('Password changed');
   });
 });
