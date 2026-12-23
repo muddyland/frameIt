@@ -26,7 +26,7 @@ use frameit_agent::exec::{Cmd, Exec, FakeLog, FakeReply};
 use frameit_agent::methods::{Ctx, Host};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -45,6 +45,8 @@ struct Shared {
     /// Paths under /api/agents/releases/ and what they serve.
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     file_hits: Arc<AtomicUsize>,
+    /// Lets one download under /api/agents/releases/held/ go ahead.
+    unhold: Arc<Notify>,
     agent_id: Uuid,
 }
 
@@ -136,9 +138,17 @@ async fn ws(AxState(s): AxState<Shared>, headers: HeaderMap, up: WebSocketUpgrad
 }
 
 /// `/api/agents/releases/<name>` serves the bytes with a Content-Length;
-/// `/api/agents/releases/chunked/<name>` streams them without one.
+/// `/api/agents/releases/chunked/<name>` streams them without one;
+/// `/api/agents/releases/held/<name>` waits for `unhold` first.
 async fn release(AxState(s): AxState<Shared>, UrlPath(name): UrlPath<String>) -> Response {
     s.file_hits.fetch_add(1, Ordering::SeqCst);
+    let name = match name.strip_prefix("held/") {
+        Some(k) => {
+            s.unhold.notified().await;
+            k.to_owned()
+        }
+        None => name,
+    };
     let (chunked, key) = match name.strip_prefix("chunked/") {
         Some(k) => (true, k.to_owned()),
         None => (false, name),
@@ -233,6 +243,7 @@ struct Pi {
     paths: Paths,
     exe: PathBuf,
     log: FakeLog,
+    ctx: Arc<Ctx>,
     handle: tokio::task::JoinHandle<Result<(), String>>,
 }
 
@@ -246,6 +257,10 @@ fn pi_reply(cmd: &Cmd) -> FakeReply {
             line_delay: Duration::from_millis(50),
             ..FakeReply::default()
         },
+        // One that works ends the process, which the fake can't show.
+        (_, ["-n", "/usr/bin/systemctl", "restart", "frameit-agent"]) => {
+            FakeReply::exit(1, "", "failed\n")
+        }
         ("/usr/bin/systemctl", ["is-active", "frameit-ui"]) => FakeReply::exit(3, "inactive\n", ""),
         ("/usr/bin/systemctl", _) => FakeReply::ok("active\n"),
         ("/usr/bin/nmcli", _) => FakeReply::ok("Home:80\nCafe:40\n"),
@@ -303,13 +318,15 @@ async fn start_run(
     let server_url = frameit_agent::config::parse_server_url(&server.url()).unwrap();
     let mut ctx = Ctx::new(exec, host, "kiosk".into(), http, server_url, exe.clone());
     ctx.reboot_delay = Duration::from_millis(50);
-    let agent = Agent::new(Arc::new(ctx), paths.clone(), tls, opts);
+    let ctx = Arc::new(ctx);
+    let agent = Agent::new(Arc::clone(&ctx), paths.clone(), tls, opts);
     let handle = tokio::spawn(async move { agent.run().await });
     Pi {
         _dir: dir,
         paths,
         exe,
         log,
+        ctx,
         handle,
     }
 }
@@ -904,6 +921,97 @@ async fn agent_update() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(names.len(), 1, "{names:?}");
+}
+
+#[tokio::test]
+async fn an_update_that_outlives_its_connection_still_exits() {
+    let mut server = Server::start().await;
+    let pi = start_pi(&server).await;
+    let mut s = server.accept().await;
+    let new_bin = b"new binary".to_vec();
+    server.serve("linux/amd64", new_bin.clone());
+    s.request(
+        "agent.update",
+        json!({
+            "version": "2.0.1+abc1234",
+            "url": "/api/agents/releases/held/linux/amd64",
+            "sha256": sha256_hex(&new_bin),
+            "size": new_bin.len(),
+        }),
+    )
+    .await;
+    eventually("the download starts", || {
+        server.shared.file_hits.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    drop(s);
+
+    // The new connection stays up: the agent has to exit without losing it,
+    // or apt would be blocked for as long as it lasts.
+    let _s = server.accept().await;
+    server.shared.unhold.notify_one();
+    let ended = tokio::time::timeout(WAIT, pi.handle)
+        .await
+        .expect("the agent exits after an update")
+        .unwrap();
+    assert_eq!(ended, Ok(()));
+    assert_eq!(std::fs::read(&pi.exe).unwrap(), new_bin);
+    assert!(pi.ctx.try_apt().is_none());
+}
+
+/// What `enroll` against another server leaves in state.json.
+fn name_another_server(pi: &Pi) {
+    let mut state = State::load(&pi.paths.state_file()).unwrap();
+    state.server_url = "http://127.0.0.1:9".into();
+    state.save(&pi.paths.state_file()).unwrap();
+}
+
+#[tokio::test]
+async fn another_server_waits_for_apt() {
+    let mut server = Server::start().await;
+    let mut pi = start_pi(&server).await;
+    let s = server.accept().await;
+    let apt = pi.ctx.try_apt().unwrap();
+    name_another_server(&pi);
+    drop(s);
+
+    // The reconnect, where state.json is read again, takes at most 50 ms.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut pi.handle)
+            .await
+            .is_err(),
+        "the agent exited while apt was running"
+    );
+    assert!(server.conns.try_recv().is_err(), "no reconnect meanwhile");
+
+    drop(apt);
+    let ended = tokio::time::timeout(WAIT, pi.handle)
+        .await
+        .expect("the agent exits once apt has finished")
+        .unwrap();
+    assert!(ended.unwrap_err().contains("names another server"));
+}
+
+#[tokio::test]
+async fn another_server_does_not_wait_for_a_failed_restart() {
+    let mut server = Server::start().await;
+    let pi = start_pi(&server).await;
+    let mut s = server.accept().await;
+    let r = s
+        .call("system.service_restart", json!({"name": "frameit-agent"}))
+        .await;
+    assert_eq!(r["ok"], true, "{r}");
+    eventually("systemctl ran", || !pi.log.argvs().is_empty()).await;
+    assert!(pi.ctx.try_apt().is_none(), "the restart keeps the slot");
+    name_another_server(&pi);
+    drop(s);
+
+    let ended = tokio::time::timeout(WAIT, pi.handle)
+        .await
+        .expect("no apt is running, so nothing to wait for")
+        .unwrap();
+    assert!(ended.unwrap_err().contains("names another server"));
+    assert!(pi.ctx.try_apt().is_none(), "the slot was never released");
 }
 
 // ── The real binary, logging at trace ───────────────────────────────────────

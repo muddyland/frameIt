@@ -39,7 +39,10 @@ logging, which goes to stderr (journald).
 
 On a rejected credential (HTTP 401 or close 4401) it logs "credential rejected,
 re-enroll this frame" and retries every 5 minutes. It never deletes its state;
-re-running `enroll` rewrites it and the running agent picks it up.
+re-running `enroll` rewrites it and the running agent picks it up. If it now
+names another server, the agent exits at its next reconnect so systemd starts it
+afresh. While apt runs it waits for apt to finish first, and is connected to
+neither server until then.
 
 ## Files
 
