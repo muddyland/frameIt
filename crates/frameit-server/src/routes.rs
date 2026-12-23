@@ -19,10 +19,10 @@ use axum::{
 
 use crate::error::{api_method_not_allowed, api_not_found};
 use crate::state::AppState;
-use crate::{agents, api_tokens, auth, enrollment, healthz, settings};
+use crate::{agents, api_tokens, auth, enrollment, healthz, posters, settings, trailers};
 
-/// Largest JSON body the API reads. Upload routes (#7) raise it per route to
-/// `MAX_UPLOAD_MB`; nothing else needs more than a few KiB.
+/// Largest body the API reads, except on [`ApiRoute::upload`] routes. JSON
+/// bodies need no more than a few KiB.
 pub const API_BODY_LIMIT: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,15 @@ pub struct ApiRoute {
     pub method: Method,
     pub access: Access,
     pub handler: MethodRouter<AppState>,
+    /// Takes a file: the body limit is `MAX_UPLOAD_MB`, not [`API_BODY_LIMIT`].
+    pub upload: bool,
+}
+
+impl ApiRoute {
+    fn upload(mut self) -> Self {
+        self.upload = true;
+        self
+    }
 }
 
 fn r(
@@ -52,6 +61,7 @@ fn r(
         method,
         access,
         handler,
+        upload: false,
     }
 }
 
@@ -135,6 +145,43 @@ pub fn api_routes() -> Vec<ApiRoute> {
             Admin,
             post(settings::regenerate_now_playing_token),
         ),
+        // posters
+        r("/posters", Method::GET, Admin, get(posters::list)),
+        r("/posters", Method::POST, Admin, post(posters::upload)).upload(),
+        r(
+            "/posters/reorder",
+            Method::POST,
+            Admin,
+            post(posters::reorder),
+        ),
+        r("/posters/{id}", Method::PATCH, Admin, patch(posters::patch)),
+        r(
+            "/posters/{id}",
+            Method::DELETE,
+            Admin,
+            delete(posters::delete),
+        ),
+        // trailers
+        r("/trailers", Method::GET, Admin, get(trailers::list)),
+        r("/trailers", Method::POST, Admin, post(trailers::add)),
+        r(
+            "/trailers/{id}",
+            Method::PATCH,
+            Admin,
+            patch(trailers::patch),
+        ),
+        r(
+            "/trailers/{id}",
+            Method::DELETE,
+            Admin,
+            delete(trailers::delete),
+        ),
+        r(
+            "/trailers/{id}/cache",
+            Method::DELETE,
+            Admin,
+            delete(trailers::clear_cache),
+        ),
     ]
 }
 
@@ -142,7 +189,15 @@ pub fn api_routes() -> Vec<ApiRoute> {
 pub fn api(state: AppState) -> Router {
     let mut router = Router::new();
     for route in api_routes() {
-        router = router.route(route.path, route.handler);
+        // The innermost DefaultBodyLimit wins, so this overrides the one below.
+        let handler = if route.upload {
+            route
+                .handler
+                .layer(DefaultBodyLimit::max(state.config.max_upload_bytes))
+        } else {
+            route.handler
+        };
+        router = router.route(route.path, handler);
     }
     router
         .fallback(api_not_found)

@@ -1,0 +1,435 @@
+import { flushPromises, type DOMWrapper, type VueWrapper } from '@vue/test-utils';
+import type { Router } from 'vue-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { ApiToken, Settings } from '../api/types';
+import { json, mountApp, resetClient, serve, SIGNED_IN, type Handler } from '../testing';
+
+const NOW = Date.parse('2026-12-22T08:00:00Z');
+// Two different, recognisable fakes that appear nowhere in the page copy, so
+// finding either one after its dialog closed means the page kept it.
+const NP_TOKEN = 'np-webhook-shown-once-1111';
+const API_TOKEN = 'api-admin-shown-once-2222';
+
+function settings(over: Partial<Settings> = {}): Settings {
+  return {
+    default_title_above: '',
+    default_title_below: '',
+    default_interval_seconds: 300,
+    default_rotation: 0,
+    default_content_mode: 'pool',
+    default_pinned_type: '',
+    default_pinned_id: null,
+    pool_order: 'random',
+    trailer_weight_percent: null,
+    dashboard_refresh_seconds: 30,
+    signal_poll_seconds: 1,
+    log_retention_days: null,
+    default_title_above_options: 'Now Playing\nComing Soon',
+    default_title_below_options: '',
+    now_playing_token_set: false,
+    now_playing_stale_seconds: 120,
+    ...over,
+  };
+}
+
+const TOKENS: ApiToken[] = [
+  {
+    id: 1,
+    name: 'Home Assistant',
+    prefix: 'fit_ha1234',
+    created_at: '2026-12-01T10:00:00Z',
+    last_used_at: '2026-12-22T07:30:00Z',
+  },
+  {
+    id: 2,
+    name: 'Kitchen script',
+    prefix: 'fit_kit987',
+    created_at: '2026-12-10T10:00:00Z',
+    last_used_at: null,
+  },
+];
+
+let wrapper: VueWrapper;
+let router: Router;
+
+async function open(over: Record<string, Handler> = {}, current: Settings = settings()) {
+  const calls = serve({
+    'GET /auth/session': () => json(SIGNED_IN),
+    'GET /settings': () => json(current),
+    'GET /api-tokens': () => json(TOKENS),
+    ...over,
+  });
+  const app = await mountApp('/settings');
+  wrapper = app.wrapper;
+  router = app.router;
+  return calls;
+}
+
+/** The dialogs that are open right now; the page carries several closed ones. */
+function openDialogs(): DOMWrapper<HTMLDialogElement>[] {
+  return wrapper.findAll('dialog').filter((d) => (d.element as HTMLDialogElement).open);
+}
+
+function openDialog(): DOMWrapper<HTMLDialogElement> {
+  const [dialog] = openDialogs();
+  if (!dialog) throw new Error('no dialog is open');
+  return dialog;
+}
+
+/** Every key and value the page persisted in either storage. */
+function storedText(): string {
+  const parts: string[] = [];
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    for (let i = 0; i < store.length; i += 1) {
+      const key = store.key(i);
+      if (key !== null) parts.push(key, store.getItem(key) ?? '');
+    }
+  }
+  return parts.join('\n');
+}
+
+/**
+ * A shown-once secret is forgotten when its dialog closes: no `secret-value`
+ * left in the DOM, no dialog open, and the value in neither storage nor the
+ * route — the description claims none of those ever sees it. `wrapper.text()`
+ * proves nothing here: the token is an input's `value`, which text() never
+ * includes, so a `not.toContain` on it cannot fail.
+ */
+function expectForgotten(token: string) {
+  expect(wrapper.find('[data-test="secret-value"]').exists()).toBe(false);
+  expect(openDialogs()).toHaveLength(0);
+  expect(storedText()).not.toContain(token);
+  expect(router.currentRoute.value.fullPath).not.toContain(token);
+}
+
+const value = (sel: string) => (wrapper.get(sel).element as HTMLInputElement | HTMLTextAreaElement).value;
+
+beforeEach(() => {
+  resetClient();
+  vi.spyOn(Date, 'now').mockReturnValue(NOW);
+});
+afterEach(() => {
+  wrapper.unmount();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('settings page', () => {
+  it('shows the stored settings, the webhook and the tokens', async () => {
+    await open();
+    expect(value('[data-test="interval"]')).toBe('300');
+    expect(value('[data-test="rotation"]')).toBe('0');
+    expect(value('[data-test="title-above"]')).toBe('Now Playing\nComing Soon');
+    expect(value('[data-test="refresh"]')).toBe('30');
+    expect(value('[data-test="retention"]')).toBe('');
+    expect(value('[data-test="stale"]')).toBe('120');
+    expect((wrapper.get('[data-test="pool-random"]').element as HTMLInputElement).checked).toBe(true);
+    expect((wrapper.get('[data-test="custom-weight"] input').element as HTMLInputElement).checked).toBe(false);
+    expect(wrapper.text()).toContain('Trailers appear proportionally');
+
+    expect(value('[data-test="webhook-url"]')).toMatch(/\/api\/now-playing$/);
+    expect(wrapper.get('[data-test="token-status"]').text()).toContain('No token yet');
+
+    const rows = wrapper.findAll('[data-test="token-row"]');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].text()).toContain('Home Assistant');
+    expect(rows[0].text()).toContain('fit_ha1234…');
+    expect(rows[0].text()).toContain('last used 30m ago');
+    expect(rows[1].text()).toContain('never used');
+  });
+
+  it('shows the single titles and saves them trimmed when changed', async () => {
+    const calls = await open(
+      { 'PATCH /settings': () => json(settings({ default_title_above: 'In Cinemas' })) },
+      settings({ default_title_above: 'Now Playing' }),
+    );
+    expect(value('[data-test="title-above-single"]')).toBe('Now Playing');
+    await wrapper.get('[data-test="title-above-single"]').setValue('  In Cinemas  ');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    const patch = calls.find((c) => c.method === 'PATCH');
+    expect(patch?.body).toEqual({ default_title_above: 'In Cinemas' });
+    expect(value('[data-test="title-above-single"]')).toBe('In Cinemas');
+  });
+
+  it('says when a token is already set', async () => {
+    await open({}, settings({ now_playing_token_set: true }));
+    expect(wrapper.get('[data-test="token-status"]').text()).toContain('A token is set');
+  });
+
+  it('says so when the settings cannot be loaded', async () => {
+    await open({ 'GET /settings': () => json({ detail: 'boom' }, 500) });
+    expect(wrapper.get('[data-test="load-error"]').text()).toContain('boom');
+  });
+
+  it('blocks the save while a field is out of range, and sends nothing', async () => {
+    const calls = await open({ 'PATCH /settings': () => json(settings()) });
+    await wrapper.get('[data-test="interval"]').setValue('5');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('between 10 and 86400');
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+
+    // Fixing the field clears its error, without another save.
+    await wrapper.get('[data-test="interval"]').setValue('300');
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('between 10 and 86400');
+
+    await wrapper.get('[data-test="custom-weight"] input').setValue(true);
+    await wrapper.get('[data-test="weight"]').setValue('150');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('between 0 and 100');
+
+    await wrapper.get('[data-test="retention"]').setValue('0');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('between 1 and 3650');
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('saves only what changed, and refreshes from the answer', async () => {
+    const calls = await open({ 'PATCH /settings': () => json(settings({ default_interval_seconds: 600 })) });
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    const patch = calls.find((c) => c.method === 'PATCH');
+    expect(patch?.body).toEqual({ default_interval_seconds: 600 });
+    expect(wrapper.text()).toContain('Settings saved.');
+    expect(value('[data-test="interval"]')).toBe('600');
+  });
+
+  it('says so when there is nothing to save', async () => {
+    const calls = await open();
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    expect(wrapper.text()).toContain('Nothing to save.');
+  });
+
+  it('regenerates the Now Playing token behind a confirmation, shows it once, and forgets it', async () => {
+    const calls = await open({ 'POST /settings/now-playing-token': () => json({ token: NP_TOKEN }) });
+    await wrapper.get('[data-test="regenerate-token"]').trigger('click');
+    await flushPromises();
+
+    const ask = openDialog();
+    expect(ask.text()).toContain('Regenerate the Now Playing token?');
+    expect(ask.text()).toContain('Home Assistant will stop working');
+
+    await ask.get('[data-test="confirm"]').trigger('click');
+    await flushPromises();
+    expect(
+      calls.some((c) => c.method === 'POST' && c.path === '/settings/now-playing-token'),
+    ).toBe(true);
+
+    const secret = openDialog();
+    expect(secret.text()).toContain('New Now Playing token');
+    expect(value('[data-test="secret-value"]')).toBe(NP_TOKEN);
+    expect(wrapper.get('[data-test="token-status"]').text()).toContain('A token is set');
+
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await secret.get('[data-test="copy-secret"]').trigger('click');
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith(NP_TOKEN);
+    expect(wrapper.text()).toContain('Token copied');
+
+    await secret.get('[data-test="secret-done"]').trigger('click');
+    await flushPromises();
+    expectForgotten(NP_TOKEN);
+  });
+
+  it('leaves the token alone when the confirmation is cancelled', async () => {
+    const calls = await open({ 'POST /settings/now-playing-token': () => json({ token: NP_TOKEN }) });
+    await wrapper.get('[data-test="regenerate-token"]').trigger('click');
+    await flushPromises();
+    const ask = openDialog();
+    const cancel = ask.findAll('button').find((b) => b.text() === 'Cancel');
+    await cancel?.trigger('click');
+    await flushPromises();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    // The token was never generated: nothing to forget, and no dialog left.
+    expect(wrapper.find('[data-test="secret-value"]').exists()).toBe(false);
+    expect(openDialogs()).toHaveLength(0);
+  });
+
+  it('creates an API token, shows it once, and clears the name', async () => {
+    const calls = await open({
+      'POST /api-tokens': (call) =>
+        json(
+          {
+            id: 3,
+            name: (call.body as { name: string }).name,
+            prefix: 'fit_new123',
+            created_at: '2026-12-22T08:00:00Z',
+            last_used_at: null,
+            token: API_TOKEN,
+          },
+          201,
+        ),
+    });
+
+    await wrapper.get('[data-test="create-token"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Give the token a name.');
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/api-tokens')).toBe(false);
+
+    await wrapper.get('[data-test="token-name"]').setValue('CI script');
+    await wrapper.get('[data-test="create-token"]').trigger('click');
+    await flushPromises();
+
+    const secret = openDialog();
+    expect(secret.text()).toContain('CI script');
+    expect(value('[data-test="secret-value"]')).toBe(API_TOKEN);
+    const rows = wrapper.findAll('[data-test="token-row"]');
+    expect(rows).toHaveLength(3);
+    expect(rows[0].text()).toContain('CI script');
+    expect(rows[0].text()).toContain('fit_new123…');
+    expect(value('[data-test="token-name"]')).toBe('');
+
+    await secret.get('[data-test="secret-done"]').trigger('click');
+    await flushPromises();
+    expectForgotten(API_TOKEN);
+  });
+
+  it('creates the token on Enter in the name field instead of saving the settings', async () => {
+    const calls = await open({
+      'POST /api-tokens': (call) =>
+        json(
+          {
+            id: 3,
+            name: (call.body as { name: string }).name,
+            prefix: 'fit_new123',
+            created_at: '2026-12-22T08:00:00Z',
+            last_used_at: null,
+            token: API_TOKEN,
+          },
+          201,
+        ),
+    });
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    await wrapper.get('[data-test="token-name"]').setValue('CI script');
+    // A real keypress event, so the test can check the default was prevented:
+    // that is what stops the form's implicit submission to "Save settings".
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    wrapper.get('[data-test="token-name"]').element.dispatchEvent(enter);
+    await flushPromises();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/api-tokens')).toBe(true);
+    // …so the edited interval is not saved along the way.
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('ignores a second Enter while a token is being created', async () => {
+    let release: ((response: Response) => void) | undefined;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const calls = await open({ 'POST /api-tokens': () => gate });
+    await wrapper.get('[data-test="token-name"]').setValue('CI script');
+    const name = wrapper.get('[data-test="token-name"]');
+    await name.trigger('keydown', { key: 'Enter' });
+    await name.trigger('keydown', { key: 'Enter' });
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    release?.(
+      json(
+        { id: 3, name: 'CI script', prefix: 'fit_new123', created_at: '2026-12-22T08:00:00Z', last_used_at: null, token: API_TOKEN },
+        201,
+      ),
+    );
+    await flushPromises();
+  });
+
+  it('revokes an API token after confirming', async () => {
+    const calls = await open({ 'DELETE /api-tokens/2': () => json({ ok: true }) });
+    const rows = wrapper.findAll('[data-test="token-row"]');
+    await rows[1].get('[data-test="revoke-token"]').trigger('click');
+    await flushPromises();
+
+    const ask = openDialog();
+    expect(ask.text()).toContain('Revoke “Kitchen script”?');
+    const revoke = ask.findAll('button').find((b) => b.text() === 'Revoke');
+    await revoke?.trigger('click');
+    await flushPromises();
+
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api-tokens/2')).toBe(true);
+    expect(wrapper.findAll('[data-test="token-row"]')).toHaveLength(1);
+    expect(wrapper.text()).toContain('Token revoked.');
+  });
+
+  it('warns before leaving the page with unsaved changes', async () => {
+    await open();
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    const dirty = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
+  });
+
+  it('warns for an edit too broken to be part of the PATCH', async () => {
+    await open();
+    // A cleared number field is left out of `changesFrom`, but it is still an edit.
+    await wrapper.get('[data-test="interval"]').setValue('');
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('does not warn when there is nothing unsaved', async () => {
+    await open({ 'PATCH /settings': () => json(settings({ default_interval_seconds: 600 })) });
+    const clean = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    const afterSave = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(afterSave);
+    expect(afterSave.defaultPrevented).toBe(false);
+  });
+
+  it('asks before navigating away with unsaved changes', async () => {
+    await open();
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    // happy-dom ships no window.confirm; the guard calls it, so stand in for
+    // it on the same window object the component sees.
+    const confirmSpy = vi.fn(() => false);
+    const originalConfirm = window.confirm;
+    window.confirm = confirmSpy;
+    try {
+      await router.push('/posters');
+      expect(router.currentRoute.value.path).toBe('/settings');
+      confirmSpy.mockReturnValue(true);
+      await router.push('/posters');
+      expect(router.currentRoute.value.path).toBe('/posters');
+    } finally {
+      window.confirm = originalConfirm;
+    }
+  });
+
+  it('does not hold a signed-out user on the page over unsaved changes', async () => {
+    await open({ 'PATCH /settings': () => json({ detail: 'not signed in' }, 401) });
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    const confirmSpy = vi.fn(() => false);
+    const originalConfirm = window.confirm;
+    window.confirm = confirmSpy;
+    try {
+      // The 401 expires the session and the client sends the user to sign in.
+      await wrapper.get('[data-test="save"]').trigger('click');
+      await flushPromises();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(router.currentRoute.value.path).toBe('/login');
+    } finally {
+      window.confirm = originalConfirm;
+    }
+  });
+
+  it('reuses the shared form for the password', async () => {
+    await open();
+    await wrapper.get('[data-test="open-password"]').trigger('click');
+    await flushPromises();
+    const dialog = openDialog();
+    expect(dialog.text()).toContain('Current password');
+    expect(dialog.findAll('input[type="password"]')).toHaveLength(3);
+  });
+});

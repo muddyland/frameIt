@@ -6,7 +6,7 @@
 # (CARGO_SPARSE_MIRROR, NPM_CONFIG_REGISTRY, PIP_INDEX_URL); unset, the public
 # registries apply. USE_DHI=true puts the runtime on a Docker Hardened Image.
 
-build:image:v2:
+.v2_image_base:
   stage: build
   tags: [saas-linux-small-amd64]
   image: docker:29.10.2
@@ -15,35 +15,20 @@ build:image:v2:
     # service's hostname away from "docker".
     - name: docker:29.10.2-dind
       alias: docker
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_BRANCH
-      changes:
-        paths:
-          - crates/**/*
-          - web/**/*
-          - Cargo.toml
-          - Cargo.lock
-          - rust-toolchain.toml
-          - Dockerfile.v2
-          - Dockerfile.v2.dockerignore
-          - ci/image-v2.yml
-          - ci/zigbuild-requirements.txt
-        compare_to: refs/heads/main
   variables:
     DOCKER_TLS_CERTDIR: "/certs"
     # Full history: the agent version names the last commit that touched the
     # agent, which a shallow clone may not contain.
     GIT_DEPTH: "0"
-    IMAGE: $CI_REGISTRY_IMAGE:v2-$CI_COMMIT_REF_SLUG
     # v2 runs on Python 3.14 (yt-dlp only); the legacy build keeps 3.12.
     V2_DHI_PYTHON_TAG: "3.14-debian13"
-    # The throwaway container that runs the ARM agents under qemu-user.
-    QEMU_IMAGE: debian:trixie-slim
   before_script:
     - until docker info >/dev/null 2>&1; do sleep 1; done
     - docker version --format 'client {{.Client.Version}} server {{.Server.Version}}'
     - docker buildx version
+
+# Builds Dockerfile.v2 as $IMAGE, the same way in both jobs below.
+.v2_image_build:
   script:
     - |
       set -eu
@@ -65,6 +50,32 @@ build:image:v2:
       # which the GitLab registry rejects with "blob unknown to registry".
       docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
         -f Dockerfile.v2 "$@" --tag "$IMAGE" .
+
+build:image:v2:
+  extends: .v2_image_base
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths:
+          - crates/**/*
+          - web/**/*
+          - Cargo.toml
+          - Cargo.lock
+          - rust-toolchain.toml
+          - Dockerfile.v2
+          - Dockerfile.v2.dockerignore
+          - ci/image-v2.yml
+          - ci/smoke_v2.py
+          - ci/ytdlp-requirements.txt
+          - ci/zigbuild-requirements.txt
+        compare_to: refs/heads/main
+  variables:
+    IMAGE: $CI_REGISTRY_IMAGE:v2-$CI_COMMIT_REF_SLUG
+    # The throwaway container that runs the ARM agents under qemu-user.
+    QEMU_IMAGE: debian:trixie-slim
+  script:
+    - !reference [.v2_image_build, script]
 
     # ── Smoke test 1: the server, hardened the way a deployment runs it ──
     - docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL
@@ -122,3 +133,37 @@ build:image:v2:
     - docker push "$IMAGE"
   after_script:
     - docker rm -fv smoke qemu >/dev/null 2>&1 || true
+
+# yt-dlp is unpinned because YouTube breaks old versions, so a new one can also
+# break the image. This builds the image with today's yt-dlp (the job's Docker
+# daemon starts empty, so nothing is cached) and caches one real trailer through
+# the server. Nothing is pushed. Needs a pipeline schedule, and a runner that
+# can reach YouTube.
+server:yt-dlp:
+  extends: .v2_image_base
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  allow_failure: true
+  variables:
+    IMAGE: frameit-v2:yt-dlp
+    # "Sintel" Trailer, Durian Open Movie Project: 52 s, on the Blender
+    # Foundation's own channel since May 2010.
+    TRAILER_ID: HOfdboHvshg
+  script:
+    - !reference [.v2_image_build, script]
+    # Hardened as in the smoke test above. The size limit also sets how much
+    # free disk the server asks for.
+    - docker run -d --name trailer --read-only --tmpfs /tmp --cap-drop ALL
+        --security-opt no-new-privileges -e MAX_DOWNLOAD_MB=100 "$IMAGE"
+    - |
+      set -eu
+      ok=""
+      for i in $(seq 30); do
+        if docker exec trailer /app/frameit-server healthcheck; then ok=1; break; fi
+        sleep 1
+      done
+      if [ -z "$ok" ]; then docker logs trailer; exit 1; fi
+      docker exec -e TRAILER_ID="$TRAILER_ID" trailer python -c "$(cat ci/ytdlp_e2e.py)" \
+        || { docker logs trailer; exit 1; }
+  after_script:
+    - docker rm -fv trailer >/dev/null 2>&1 || true

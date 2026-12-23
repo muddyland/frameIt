@@ -1,0 +1,65 @@
+#!/bin/sh
+# Stands in for yt-dlp in tests/downloads.rs. It takes no settings of its own:
+# the server passes a fixed command line and a cleared environment, so the
+# test's directory is found from the -o argument, and `mode` in there says how
+# to behave. The arguments and the environment it was started with are recorded
+# next to it, NUL-separated and exactly as received.
+prev=
+out=
+for arg; do
+    if [ "$prev" = "-o" ]; then out=$arg; fi
+    prev=$arg
+done
+videos=${out%/*}
+root=${videos%/*}
+file=${out##*/}
+id=${file%%.*}
+
+echo run >>"$root/runs"
+printf '%s\0' "$@" >"$root/argv"
+cat "/proc/$$/environ" >"$root/environ"
+
+case $(cat "$root/mode") in
+ok)
+    printf 'fake mp4 content' >"$videos/$id.mp4"
+    ;;
+fail)
+    # A partial file, a lot of noise, and the reason last.
+    printf 'partial' >"$videos/$id.f137.mp4.part"
+    i=0
+    while [ $i -lt 400 ]; do
+        echo "WARNING: noise line $i" >&2
+        i=$((i + 1))
+    done
+    echo "ERROR: [youtube] $id: Video unavailable" >&2
+    exit 1
+    ;;
+quiet-fail)
+    exit 3
+    ;;
+oversize)
+    # Over --max-filesize yt-dlp skips the video and exits 0.
+    echo "File is larger than max-filesize. Aborting." >&2
+    ;;
+segments)
+    # A video served in segments: --max-filesize never sees the total. Sparse, so
+    # it takes no real space.
+    truncate -s 300M "$videos/$id.mp4"
+    ;;
+finish-later)
+    # Done, but still running until the test says so.
+    printf 'fake mp4 content' >"$videos/$id.mp4"
+    while [ ! -e "$root/finish" ]; do sleep 0.05; done
+    ;;
+hang | segments-hang)
+    # With a child, as yt-dlp has ffmpeg and deno.
+    printf 'partial' >"$videos/$id.mp4.part"
+    if [ "$(cat "$root/mode")" = segments-hang ]; then
+        truncate -s 300M "$videos/$id.mp4.part"
+    fi
+    sleep 300 &
+    echo "$$ $!" >"$root/pids.tmp"
+    mv "$root/pids.tmp" "$root/pids"
+    wait
+    ;;
+esac

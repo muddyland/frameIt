@@ -124,4 +124,108 @@ describe('frames store', () => {
     expect(store.summary).toBeNull();
     expect(store.error).toBe('nope');
   });
+
+  it('ignores an older refresh whose answer arrives after a newer one', async () => {
+    const held: Array<(r: Response) => void> = [];
+    serve(
+      handlers({
+        'GET /frames': () =>
+          new Promise<Response>((r) => {
+            held.push(r);
+          }),
+      }),
+    );
+    const store = useFramesStore();
+    const first = store.refresh();
+    const second = store.refresh();
+    // The newer refresh answers first; the older one must not overwrite it.
+    held[1](json([frame({ name: 'newer' })]));
+    await second;
+    const at = store.updatedAt;
+    // The clock has to move: under fake timers a stale answer that re-stamped
+    // `updatedAt` would set it to the same value and pass either way.
+    vi.advanceTimersByTime(1_000);
+    held[0](json([frame({ name: 'older' })]));
+    await first;
+    expect(store.frames?.[0].name).toBe('newer');
+    expect(store.updatedAt).toBe(at);
+  });
+
+  it('keeps a manual refresh when the newer poll was aborted', async () => {
+    const held: Array<(r: Response) => void> = [];
+    serve(
+      handlers({
+        'GET /frames': () =>
+          new Promise<Response>((r) => {
+            held.push(r);
+          }),
+      }),
+    );
+    const store = useFramesStore();
+    // A manual refresh (no signal) overlaps a poll that `stop()` aborts while
+    // its answer is still in flight. The aborted poll must not count as
+    // applied, or the manual refresh — which started earlier — is dropped as
+    // stale and the dashboard keeps waiting on a refresh nobody will answer.
+    const manual = store.refresh();
+    store.start();
+    store.stop();
+    held[1](json([frame({ name: 'poll' })]));
+    await vi.advanceTimersByTimeAsync(0);
+    held[0](json([frame({ name: 'manual' })]));
+    await manual;
+    expect(store.frames?.[0].name).toBe('manual');
+  });
+
+  it('clears a stale error when polling starts', async () => {
+    let release: (r: Response) => void = () => {};
+    serve(
+      handlers({
+        'GET /dashboard/summary': () => json({ detail: 'not authenticated' }, 401),
+      }),
+    );
+    const store = useFramesStore();
+    await store.refresh();
+    expect(store.error).toBe('not authenticated');
+    store.stop();
+    // Signing in again: a new polling session must not greet the user with
+    // the old session's error while its first answer is still in flight.
+    serve(
+      handlers({
+        'GET /frames': () =>
+          new Promise<Response>((r) => {
+            release = r;
+          }),
+      }),
+    );
+    store.start();
+    expect(store.error).toBeNull();
+    release(json([frame()]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.frames).toHaveLength(1);
+    expect(store.error).toBeNull();
+    store.stop();
+  });
+
+  it('does not let an older failed refresh overwrite a newer good one', async () => {
+    const held: Array<{ resolve: (r: Response) => void; reject: (e: unknown) => void }> = [];
+    serve(
+      handlers({
+        'GET /frames': () =>
+          new Promise<Response>((resolve, reject) => {
+            held.push({ resolve, reject });
+          }),
+      }),
+    );
+    const store = useFramesStore();
+    const first = store.refresh();
+    const second = store.refresh();
+    held[1].resolve(json([frame({ name: 'newer' })]));
+    await second;
+    expect(store.error).toBeNull();
+    // The older refresh fails afterwards; its error must not surface.
+    held[0].reject(new Error('boom'));
+    await first;
+    expect(store.frames?.[0].name).toBe('newer');
+    expect(store.error).toBeNull();
+  });
 });

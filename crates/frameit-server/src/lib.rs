@@ -11,13 +11,18 @@ pub mod assets;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod downloader;
 pub mod enrollment;
 pub mod error;
 pub mod events;
 pub mod healthcheck;
 pub mod hub;
+mod input;
+pub mod maintenance;
+pub mod media;
 pub mod net;
 pub mod password;
+pub mod posters;
 pub mod releases;
 pub mod routes;
 pub mod security;
@@ -26,7 +31,9 @@ pub mod settings;
 pub mod state;
 pub mod throttle;
 pub mod time;
+pub mod trailers;
 mod web;
+pub mod workers;
 
 use std::sync::Arc;
 
@@ -68,6 +75,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/api", routes::api(state.clone()))
         .route("/", get(|| async { Redirect::temporary("/admin/") }))
         .merge(web::routes(state.assets.clone()))
+        .merge(media::routes(state.clone()))
         .fallback(not_found)
         // Outermost, after every route and the fallback, so nothing escapes it.
         .layer(middleware::from_fn_with_state(

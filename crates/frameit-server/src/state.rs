@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 use crate::assets::AssetSource;
 use crate::config::Config;
 use crate::db::{DB_FILE, Db};
+use crate::downloader::Downloads;
 use crate::events::EventBus;
 use crate::hub::{AgentHub, HubOptions};
 use crate::releases::Releases;
@@ -36,6 +37,7 @@ pub struct Inner {
     pub events: EventBus,
     pub hub: AgentHub,
     pub releases: Releases,
+    pub downloads: Downloads,
 }
 
 impl std::ops::Deref for AppState {
@@ -63,6 +65,7 @@ impl AppState {
         let events = EventBus::default();
         let hub = AgentHub::new(hub, events.clone());
         let releases = Releases::load(&config.agent_bin_dir);
+        let downloads = Downloads::new(&config.ytdlp_bin);
         Ok(Self(Arc::new(Inner {
             db,
             config,
@@ -74,6 +77,7 @@ impl AppState {
             events,
             hub,
             releases,
+            downloads,
         })))
     }
 }

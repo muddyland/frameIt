@@ -95,4 +95,38 @@ print("/admin/ CSP:", csp)
 status, ctype, body = get("/api/auth/session")
 session = json.loads(body)
 assert status == 200 and session["setup_required"] is True, session
+
+# The trailer tools, as the server starts them: this uid, and an environment of
+# only PATH, HOME, PYTHONPATH and PYTHONNOUSERSITE. ffmpeg and its libraries are
+# copied across from another image, so a missing one shows here.
+assert os.getuid() == 10001, os.getuid()
+ENV = {k: os.environ[k] for k in ("PATH", "HOME", "PYTHONPATH")} | {"PYTHONNOUSERSITE": "1"}
+YTDLP, DENO, FFMPEG = (os.environ[k] for k in ("YTDLP_BIN", "DENO_BIN", "FFMPEG_BIN"))
+
+
+def tool(*argv, code=0, **kwargs):
+    done = subprocess.run(
+        argv, env=ENV, capture_output=True, text=True, timeout=60, check=False, **kwargs
+    )
+    assert done.returncode == code, (argv, done.returncode, done.stderr[-2000:])
+    return done.stdout + done.stderr
+
+
+print("yt-dlp", tool(YTDLP, "--version").strip())
+print(tool(DENO, "--version").splitlines()[0])
+print(tool(FFMPEG, "-hide_banner", "-version").splitlines()[0])
+print(tool(os.path.join(os.path.dirname(FFMPEG), "ffprobe"), "-version").splitlines()[0])
+# deno really runs JavaScript on a read-only root without capabilities;
+# --version alone doesn't start V8.
+out = tool(DENO, "run", "--no-prompt", "--no-remote", "-", input="console.log(6 * 7)")
+assert out.strip() == "42", out
+# And yt-dlp finds all of it: the solver scripts, deno where it is told to look,
+# and ffmpeg on the PATH. Without a URL it prints that and exits 2.
+debug = tool(
+    YTDLP, "-v", "--no-config", "--no-plugin-dirs", "--js-runtimes", f"deno:{DENO}", code=2
+)
+for want in (r"yt_dlp_ejs-\d", r"JS runtimes: deno-\d", r"exe versions: .*ffmpeg \d.*ffprobe \d"):
+    line = re.search(rf"^.*{want}.*$", debug, re.M)
+    assert line, (want, debug[:3000])
+    print(line.group(0))
 print("smoke ok")
