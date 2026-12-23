@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Clapperboard, Plus, RotateCw, Trash2 } from '@lucide/vue';
+import { Clapperboard, Pencil, Plus, RotateCw, Trash2 } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 import ThumbImage from '../components/ThumbImage.vue';
@@ -76,6 +76,45 @@ async function setActive(t: Trailer, active: boolean) {
     toasts.failure(e);
   } finally {
     toggling.value.delete(t.id);
+  }
+}
+
+// ── Inline title edit ──────────────────────────────────────────────────────
+// One row at a time turns into the form, like the posters page. A failed
+// save keeps the form and its text: the title is the point of the edit,
+// and losing it to a retry would mean typing the correction all over.
+
+const editingId = ref<number | null>(null);
+const editTitle = ref('');
+const editTitleError = ref('');
+const savingEdit = ref(false);
+
+function openEdit(t: Trailer) {
+  editingId.value = t.id;
+  editTitle.value = t.title;
+  editTitleError.value = '';
+}
+
+async function saveEdit(t: Trailer) {
+  // Enter in the field and a click can overlap; never send twice.
+  if (savingEdit.value) return;
+  editTitleError.value = '';
+  const name = editTitle.value.trim();
+  if (name === '') {
+    editTitleError.value = 'Give the trailer a title.';
+    return;
+  }
+  savingEdit.value = true;
+  try {
+    await store.patch(t.id, { title: name });
+    // The save can land late: by then another row's form may be open, and
+    // only this row's form closes with its answer.
+    if (editingId.value === t.id) editingId.value = null;
+    toasts.show('success', 'Title updated.');
+  } catch (e) {
+    toasts.failure(e);
+  } finally {
+    savingEdit.value = false;
   }
 }
 
@@ -292,43 +331,73 @@ async function removeTrailer(t: Trailer) {
           </span>
         </ThumbImage>
         <div class="what">
-          <p class="title-line">
-            <span
-              class="name"
-              data-test="trailer-title"
-            >{{ t.title }}</span>
-            <UiBadge
-              :tone="cacheBadge(t.cache_status).tone"
-              data-test="cache-badge"
-            >
-              {{ cacheBadge(t.cache_status).text }}
-            </UiBadge>
-            <UiBadge
-              :tone="t.active ? 'ok' : 'neutral'"
-              data-test="active-badge"
-            >
-              {{ t.active ? 'Active' : 'Inactive' }}
-            </UiBadge>
-          </p>
-          <p class="meta muted">
-            <a
-              :href="thumbLink(t)"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-test="video-link"
-            >{{ t.youtube_id }}</a>
-            <template v-if="t.download_attempts > 0 || t.last_error">
+          <form
+            v-if="editingId === t.id"
+            class="edit-form"
+            data-test="edit-form"
+            @submit.prevent="saveEdit(t)"
+            @keydown.esc="editingId = null"
+          >
+            <UiField
+              v-model="editTitle"
+              label="Title"
+              maxlength="255"
+              :error="editTitleError"
+              data-test="edit-title"
+            />
+            <div class="edit-actions">
+              <UiButton @click="editingId = null">
+                Cancel
+              </UiButton>
+              <UiButton
+                type="submit"
+                variant="primary"
+                :busy="savingEdit"
+                data-test="save-edit"
+              >
+                Save
+              </UiButton>
+            </div>
+          </form>
+          <template v-else>
+            <p class="title-line">
               <span
-                v-if="t.download_attempts > 0"
-                data-test="attempts"
-              >{{ t.download_attempts }} {{ t.download_attempts === 1 ? 'attempt' : 'attempts' }}</span>
-              <span
-                v-if="t.last_error"
-                class="error"
-                data-test="last-error"
-              >last error: {{ t.last_error }}</span>
-            </template>
-          </p>
+                class="name"
+                data-test="trailer-title"
+              >{{ t.title }}</span>
+              <UiBadge
+                :tone="cacheBadge(t.cache_status).tone"
+                data-test="cache-badge"
+              >
+                {{ cacheBadge(t.cache_status).text }}
+              </UiBadge>
+              <UiBadge
+                :tone="t.active ? 'ok' : 'neutral'"
+                data-test="active-badge"
+              >
+                {{ t.active ? 'Active' : 'Inactive' }}
+              </UiBadge>
+            </p>
+            <p class="meta muted">
+              <a
+                :href="thumbLink(t)"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-test="video-link"
+              >{{ t.youtube_id }}</a>
+              <template v-if="t.download_attempts > 0 || t.last_error">
+                <span
+                  v-if="t.download_attempts > 0"
+                  data-test="attempts"
+                >{{ t.download_attempts }} {{ t.download_attempts === 1 ? 'attempt' : 'attempts' }}</span>
+                <span
+                  v-if="t.last_error"
+                  class="error"
+                  data-test="last-error"
+                >last error: {{ t.last_error }}</span>
+              </template>
+            </p>
+          </template>
         </div>
         <div class="row-actions">
           <UiToggle
@@ -339,6 +408,17 @@ async function removeTrailer(t: Trailer) {
             data-test="active-toggle"
             @update:model-value="setActive(t, $event)"
           />
+          <UiButton
+            v-if="editingId !== t.id"
+            :aria-label="`Edit ${t.title}`"
+            data-test="edit"
+            @click="openEdit(t)"
+          >
+            <Pencil
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
           <UiButton
             :busy="clearing.has(t.id)"
             title="Clears the cached files and queues a new download"
@@ -483,6 +563,16 @@ async function removeTrailer(t: Trailer) {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.edit-form .field {
+  margin-bottom: 0.5rem;
+}
+
+.edit-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
 }
 
 .meta {

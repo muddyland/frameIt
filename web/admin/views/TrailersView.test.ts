@@ -201,6 +201,61 @@ describe('trailers page', () => {
     expect(wrapper.get('[data-test="toast"]').text()).toContain('boom');
   });
 
+  it('edits a title inline and saves the trimmed text', async () => {
+    let current: Trailer[] = [trailer()];
+    const calls = serve({
+      'GET /auth/session': () => json(SIGNED_IN),
+      'GET /trailers': () => json(current),
+      'PATCH /trailers/1': (call) => {
+        const updated = { ...current[0], ...(call.body as Partial<Trailer>) };
+        current = [updated];
+        return json(updated);
+      },
+    });
+    wrapper = (await mountApp('/trailers')).wrapper;
+    await wrapper.get('[data-test="trailer-row"]:first-child [data-test="edit"]').trigger('click');
+    await flushPromises();
+    // The form opens with the row's current title.
+    expect((wrapper.get('[data-test="edit-title"]').element as HTMLInputElement).value).toBe('Dune');
+    await wrapper.get('[data-test="edit-title"]').setValue('  Dune Part Two  ');
+    await wrapper.get('[data-test="save-edit"]').trigger('click');
+    await flushPromises();
+    // Exactly the trimmed title goes to the server, and the row shows it.
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ title: 'Dune Part Two' });
+    expect(wrapper.get('[data-test="trailer-row"]:first-child [data-test="trailer-title"]').text()).toBe('Dune Part Two');
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+  });
+
+  it('refuses an empty title on save without sending anything', async () => {
+    const calls = await open();
+    await wrapper.get('[data-test="trailer-row"]:first-child [data-test="edit"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="edit-title"]').setValue('   ');
+    await wrapper.get('[data-test="save-edit"]').trigger('click');
+    await flushPromises();
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    expect(fieldText('[data-test="edit-title"]')).toContain('Give the trailer a title');
+    // The form stays open with what was typed, nothing lost.
+    expect((wrapper.get('[data-test="edit-title"]').element as HTMLInputElement).value).toBe('   ');
+  });
+
+  it('keeps the edit form and its text when the save fails', async () => {
+    await open({ 'PATCH /trailers/1': () => json({ detail: 'boom' }, 500) });
+    await wrapper.get('[data-test="trailer-row"]:first-child [data-test="edit"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="edit-title"]').setValue('Dune Part Two');
+    await wrapper.get('[data-test="save-edit"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(true);
+    expect((wrapper.get('[data-test="edit-title"]').element as HTMLInputElement).value).toBe('Dune Part Two');
+    expect(wrapper.get('[data-test="toast"]').text()).toContain('boom');
+    // The failed patch left the store alone: closing the form shows the old title.
+    await wrapper.get('[data-test="edit-form"] button').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="trailer-row"]:first-child [data-test="trailer-title"]').text()).toBe('Dune');
+  });
+
   it('refreshes by itself while a download is pending', async () => {
     // Real timers here: the store's poll interval is five seconds, and the
     // store test (fake timers) already covers the timing precisely. This one
