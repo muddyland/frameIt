@@ -261,4 +261,170 @@ describe('posters store', () => {
     await uploading;
     expect(store.posters?.map((p) => p.id)).toEqual([2, 3, 4]);
   });
+
+  it('keeps the committed order when a load answers while the reorder POST is in flight', async () => {
+    // #38 case 1: a load that started before the drag answers with the old
+    // order while the reorder POST is still in flight. The POST's success
+    // must not leave the grid showing the order the server no longer has.
+    let heldLoad = false;
+    let heldPost = false;
+    let loadIssued!: () => void;
+    let postIssued!: () => void;
+    const loadStarted = new Promise<void>((resolve) => (loadIssued = resolve));
+    const postStarted = new Promise<void>((resolve) => (postIssued = resolve));
+    let releaseLoad!: (r: Response) => void;
+    let releasePost!: (r: Response) => void;
+    const calls = serve({
+      'GET /posters': () => {
+        if (heldLoad) {
+          loadIssued();
+          return new Promise<Response>((resolve) => (releaseLoad = resolve));
+        }
+        return json(POSTERS);
+      },
+      'POST /posters/reorder': () => {
+        if (heldPost) {
+          postIssued();
+          return new Promise<Response>((resolve) => (releasePost = resolve));
+        }
+        return json({ ok: true });
+      },
+    });
+    const store = usePostersStore();
+    await store.load();
+
+    // A load is in flight, then a drag commits a new order.
+    heldLoad = true;
+    const slow = store.load();
+    await loadStarted;
+    store.previewMove(3, 0);
+    heldPost = true;
+    const committing = store.commitOrder();
+    await postStarted;
+
+    // The load answers with the old order while the POST is still in flight,
+    // and then the POST succeeds.
+    heldLoad = false;
+    releaseLoad(json(POSTERS));
+    await slow;
+    heldPost = false;
+    releasePost(json({ ok: true }));
+    await committing;
+
+    // The grid shows the order the server now holds, not the old one.
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
+
+    // A follow-up drag that changes nothing sends nothing: the grid matches the
+    // server's order, so a commit can't overwrite it with a stale one. (Poster
+    // 3 is already at index 0, so this move is a no-op.)
+    store.previewMove(3, 0);
+    await store.commitOrder();
+    expect(calls.filter((c) => c.path === '/posters/reorder')).toHaveLength(1);
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
+  });
+
+  it('goes back to the server’s order when the reorder and the reload both fail', async () => {
+    // #38 case 2: the catch of a failed reorder reloads, but if the server is
+    // unreachable that load fails too. The grid must not keep the unsaved order.
+    let loads = 0;
+    serve({
+      'GET /posters': () => {
+        loads += 1;
+        return loads === 1 ? json(POSTERS) : json({ detail: 'unreachable' }, 500);
+      },
+      'POST /posters/reorder': () => json({ detail: 'nope' }, 500),
+    });
+    const store = usePostersStore();
+    await store.load();
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 2, 3]);
+
+    store.previewMove(1, 2);
+    expect(store.posters?.map((p) => p.id)).toEqual([2, 3, 1]);
+
+    await expect(store.commitOrder()).rejects.toThrow('nope');
+    // The reorder failed and the reload failed too: the grid falls back to the
+    // last known server order, not the unsaved preview.
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 2, 3]);
+  });
+
+  it('keeps a patched poster inactive when a load held across the patch answers with the old list', async () => {
+    // Guards the changed() call in patch(): a load in flight across the patch
+    // answers with the old list and must not bring the poster back as active.
+    let current: Poster[] = POSTERS.map((p) => ({ ...p }));
+    let heldLoad = false;
+    let loadIssued!: () => void;
+    const loadStarted = new Promise<void>((resolve) => (loadIssued = resolve));
+    let releaseLoad!: (r: Response) => void;
+    serve({
+      'GET /posters': () => {
+        if (heldLoad) {
+          loadIssued();
+          return new Promise<Response>((resolve) => (releaseLoad = resolve));
+        }
+        return json(current);
+      },
+      'PATCH /posters/2': () => {
+        current = current.map((p) => (p.id === 2 ? { ...p, active: false } : p));
+        return json(poster({ id: 2, active: false }));
+      },
+    });
+    const store = usePostersStore();
+    await store.load();
+    expect(store.posters?.find((p) => p.id === 2)?.active).toBe(true);
+
+    // A load is in flight across the patch.
+    heldLoad = true;
+    const slow = store.load();
+    await loadStarted;
+    await store.patch(2, { active: false });
+    expect(store.posters?.find((p) => p.id === 2)?.active).toBe(false);
+
+    // The held load answers with the old list (poster 2 still active). It was
+    // issued before the patch, so it is stale; the reload shows the patch.
+    heldLoad = false;
+    releaseLoad(json(POSTERS));
+    await slow;
+    expect(store.posters?.find((p) => p.id === 2)?.active).toBe(false);
+  });
+
+  it('keeps the new order when a load held across a complete commitOrder answers with the old order', async () => {
+    // Guards the changed() call in commitOrder(): a load in flight across the
+    // whole commit answers with the old order and must not bring it back.
+    let current: Poster[] = POSTERS.map((p) => ({ ...p }));
+    let heldLoad = false;
+    let loadIssued!: () => void;
+    const loadStarted = new Promise<void>((resolve) => (loadIssued = resolve));
+    let releaseLoad!: (r: Response) => void;
+    serve({
+      'GET /posters': () => {
+        if (heldLoad) {
+          loadIssued();
+          return new Promise<Response>((resolve) => (releaseLoad = resolve));
+        }
+        return json(current);
+      },
+      'POST /posters/reorder': (call) => {
+        const ids = (call.body as { ids: number[] }).ids;
+        current = ids.map((id) => current.find((p) => p.id === id)!);
+        return json({ ok: true });
+      },
+    });
+    const store = usePostersStore();
+    await store.load();
+
+    // A load is in flight across the whole commit.
+    heldLoad = true;
+    const slow = store.load();
+    await loadStarted;
+    store.previewMove(3, 0);
+    await store.commitOrder();
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
+
+    // The held load answers with the old order. It was issued before the
+    // commit, so it is stale; the reload shows the server's new order.
+    heldLoad = false;
+    releaseLoad(json(POSTERS));
+    await slow;
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
+  });
 });
