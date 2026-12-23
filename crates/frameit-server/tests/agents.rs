@@ -994,6 +994,24 @@ async fn apt_output_is_streamed_line_by_line() {
     assert_eq!(r.body, "Get:1 trixie\n[frameit] error: apt went away\n");
 }
 
+// A graceful shutdown must not wait out an open apt stream: it closes the
+// agent connections, and the stream ends with an error instead of hanging.
+#[tokio::test]
+async fn shutdown_closes_agents_and_ends_streams() {
+    let (rig, mut agent) = Rig::new().await;
+    let call = rig.relay("apt.upgrade", None);
+    let req = agent.recv().await;
+    agent.line(&req["id"], "Reading package lists...\n").await;
+    rig.works(&mut agent).await;
+    frameit_server::hub::shutdown_on(async {}, rig.s.state.hub.clone()).await;
+    assert_eq!(agent.closed().await, 1001);
+    let r = tokio::time::timeout(WAIT, call).await.unwrap().unwrap();
+    assert_eq!(
+        r.body,
+        "Reading package lists...\n[frameit] error: agent offline\n"
+    );
+}
+
 // Without the note, output cut short at the end would look complete.
 #[tokio::test]
 async fn lines_skipped_at_the_end_are_reported_before_the_exit_code() {
