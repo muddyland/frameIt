@@ -140,17 +140,43 @@ describe('settings page', () => {
   });
 
   it('shows the single titles and saves them trimmed when changed', async () => {
+    // Different values above and below: if one input were bound to the
+    // other's form field, it would show the wrong value and the PATCH
+    // would carry the wrong key.
     const calls = await open(
-      { 'PATCH /settings': () => json(settings({ default_title_above: 'In Cinemas' })) },
-      settings({ default_title_above: 'Now Playing' }),
+      { 'PATCH /settings': () => json(settings({ default_title_above: 'Now Playing', default_title_below: 'In Cinemas' })) },
+      settings({ default_title_above: 'Now Playing', default_title_below: 'Coming Soon' }),
     );
     expect(value('[data-test="title-above-single"]')).toBe('Now Playing');
-    await wrapper.get('[data-test="title-above-single"]').setValue('  In Cinemas  ');
+    expect(value('[data-test="title-below-single"]')).toBe('Coming Soon');
+    await wrapper.get('[data-test="title-below-single"]').setValue('  In Cinemas  ');
     await wrapper.get('[data-test="save"]').trigger('click');
     await flushPromises();
     const patch = calls.find((c) => c.method === 'PATCH');
-    expect(patch?.body).toEqual({ default_title_above: 'In Cinemas' });
-    expect(value('[data-test="title-above-single"]')).toBe('In Cinemas');
+    expect(patch?.body).toEqual({ default_title_below: 'In Cinemas' });
+    expect(value('[data-test="title-below-single"]')).toBe('In Cinemas');
+  });
+
+  it('keeps the poster text fields out of the new-frame defaults card', async () => {
+    // The defaults card says its fields apply when a frame registers; the
+    // poster texts are read again on every cycle instead, so they live in
+    // their own card. `get` throws when a field is gone, so the check
+    // cannot pass by the fields having been deleted outright.
+    await open();
+    for (const name of ['title-above-single', 'title-above', 'title-below-single', 'title-below']) {
+      const field = wrapper.get(`[data-test="${name}"]`);
+      expect(field.element.closest('section[aria-labelledby="defaults"]')).toBeNull();
+    }
+  });
+
+  it('keeps the content mode and pinned item with the new-frame defaults', async () => {
+    // A frame copies these when it registers (enrollment.rs), unlike the
+    // poster texts, so they belong under the defaults card's note.
+    await open({}, settings({ default_content_mode: 'pinned', default_pinned_type: 'poster' }));
+    for (const name of ['content-mode', 'pinned-type', 'pinned-id']) {
+      const field = wrapper.get(`[data-test="${name}"]`);
+      expect(field.element.closest('section')?.getAttribute('aria-labelledby')).toBe('defaults');
+    }
   });
 
   it('says when a token is already set', async () => {

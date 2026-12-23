@@ -452,6 +452,21 @@ const passwordOpen = ref(false);
             </template>
           </UiField>
         </template>
+      </section>
+
+      <!-- Not new-frame defaults: the server reads these each time it serves a
+           poster that has no text of its own, so editing one changes what
+           existing frames show on their next cycle. -->
+      <section
+        class="card"
+        aria-labelledby="poster-text"
+      >
+        <h2 id="poster-text">
+          Default poster text
+        </h2>
+        <p class="muted section-note">
+          Used on every frame when a poster has no text of its own.
+        </p>
         <UiField
           v-model="form.titleAbove"
           label="Single title above poster"
