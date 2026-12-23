@@ -838,4 +838,15 @@ describe('posters store: overlapping reorders (#40)', () => {
     expect(calls.filter((c) => c.method === 'POST' && c.path === '/posters/reorder')).toHaveLength(1);
     expect(calls.filter((c) => c.method === 'GET' && c.path === '/posters')).toHaveLength(1);
   });
+
+  it('sends no extra load for a lone reorder after an overlap (T9)', async () => {
+    const { server, store, first, second } = await two();
+    server.posts[0].land();
+    server.posts[1].land();
+    await Promise.all([first, second]);
+    const calls = serve({ 'POST /posters/reorder': () => json({ ok: true }) });
+    store.previewMove(2, 0);
+    await store.commitOrder();
+    expect(calls.map((c) => c.method)).toEqual(['POST']);
+  });
 });
