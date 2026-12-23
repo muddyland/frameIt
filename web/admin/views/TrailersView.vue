@@ -499,6 +499,9 @@ async function removeTrailer(t: Trailer) {
 
 .error {
   color: var(--danger);
+  /* The last error is up to 255 characters of yt-dlp output, often a bare
+     URL: it must wrap inside the card, not widen the page. */
+  overflow-wrap: anywhere;
 }
 
 .row-actions {

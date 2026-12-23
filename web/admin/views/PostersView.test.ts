@@ -275,4 +275,67 @@ describe('posters page', () => {
     expect(wrapper.get('[data-test="poster-card"]').attributes('draggable')).toBe('false');
     expect(wrapper.get('[data-test="drag-note"]').text()).toContain('Clear the filter');
   });
+
+  it('sends no reorder when a filtered grid is dragged', async () => {
+    const calls = await open({ 'POST /posters/reorder': () => json({ ok: true }) });
+    // "u" matches the Dune and the default poster, so the filtered grid has
+    // two cards to drag between.
+    await wrapper.get('[data-test="filter"]').setValue('u');
+    expect(wrapper.get('[data-test="drag-note"]').text()).toContain('Clear the filter');
+    const cards = wrapper.findAll('[data-test="poster-card"]');
+    expect(cards).toHaveLength(2);
+    // The browser makes the card's image draggable, and its dragstart bubbles
+    // to the card; the page says reordering is off while filtered, so nothing
+    // may be sent.
+    await cards[1].get('img').trigger('dragstart');
+    await cards[0].trigger('dragover');
+    await cards[0].trigger('dragend');
+    await flushPromises();
+    expect(calls.some((c) => c.path === '/posters/reorder')).toBe(false);
+    expect(texts('[data-test="poster-card"] [data-test="title-above"]')).toEqual([
+      'Dune',
+      '↩ default',
+    ]);
+  });
+
+  it('sends no reorder when a card is dragged while the edit form is open', async () => {
+    const calls = await open({ 'POST /posters/reorder': () => json({ ok: true }) });
+    await wrapper.get('[data-test="edit"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(true);
+    const cards = wrapper.findAll('[data-test="poster-card"]');
+    await cards[1].get('img').trigger('dragstart');
+    await cards[0].trigger('dragover');
+    await cards[0].trigger('dragend');
+    await flushPromises();
+    expect(calls.some((c) => c.path === '/posters/reorder')).toBe(false);
+    // The open form and its card are untouched: the form is still the first
+    // card's, and the other cards keep their place.
+    const after = wrapper.findAll('[data-test="poster-card"]');
+    expect(after[0].find('[data-test="edit-form"]').exists()).toBe(true);
+    expect(texts('[data-test="poster-card"] [data-test="title-above"]')).toEqual([
+      '(blank)',
+      '↩ default',
+    ]);
+  });
+
+  it('keeps the second form open when the first save lands late', async () => {
+    let release!: (r: Response) => void;
+    const gate = new Promise<Response>((resolve) => (release = resolve));
+    await open({ 'PATCH /posters/1': () => gate });
+    // Save poster 1, and open poster 2's form before the answer arrives.
+    await wrapper.get('[data-test="edit"]').trigger('click');
+    await wrapper.get('[data-test="edit-above"]').setValue('First');
+    await wrapper.get('[data-test="save-edit"]').trigger('click');
+    await flushPromises();
+    const cards = wrapper.findAll('[data-test="poster-card"]');
+    await cards[1].get('[data-test="edit"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="edit-above"]').setValue('Second');
+    release(json({ ...POSTERS[0], title_above: 'First', title_below: null }));
+    await flushPromises();
+    // The late answer closes only the form it was saving, not the open one.
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(true);
+    expect((wrapper.get('[data-test="edit-above"]').element as HTMLInputElement).value).toBe('Second');
+  });
 });

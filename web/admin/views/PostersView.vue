@@ -109,7 +109,9 @@ async function saveEdit(p: Poster) {
       title_above: editAboveDefault.value ? null : editAbove.value.trim(),
       title_below: editBelowDefault.value ? null : editBelow.value.trim(),
     });
-    editingId.value = null;
+    // The save can land late: by then another poster's form may be open, and
+    // only this poster's form closes with its answer.
+    if (editingId.value === p.id) editingId.value = null;
     toasts.show('success', 'Poster updated.');
   } catch (e) {
     toasts.failure(e);
@@ -201,6 +203,10 @@ async function upload() {
 const dragId = ref<number | null>(null);
 
 function onDragStart(event: DragEvent, p: Poster) {
+  // A filtered grid or an open edit form must not reorder: the note says so,
+  // and the browser still makes the card's image draggable, whose dragstart
+  // bubbles here.
+  if (filterActive.value || editingId.value !== null) return;
   dragId.value = p.id;
   event.dataTransfer?.setData('text/plain', String(p.id));
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';

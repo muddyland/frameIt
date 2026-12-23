@@ -162,20 +162,76 @@ describe('trailers store', () => {
   it('does not let a slow refresh bring back a removed trailer', async () => {
     let release!: (r: Response) => void;
     let held = false;
+    let current: Trailer[] = [trailer()];
     serve({
       'GET /trailers': () =>
-        held ? new Promise<Response>((resolve) => (release = resolve)) : json([trailer()]),
-      'DELETE /trailers/1': () => new Response(null, { status: 204 }),
+        held ? new Promise<Response>((resolve) => (release = resolve)) : json(current),
+      'DELETE /trailers/1': () => {
+        current = [];
+        return new Response(null, { status: 204 });
+      },
     });
     const store = useTrailersStore();
     await store.refresh();
     held = true;
     const slow = store.refresh();
     await store.remove(1);
-    // Answered before the delete, arriving after it.
+    // Answered before the delete, arriving after it: it claims the trailer is
+    // still there. The delete marks the answer stale, and the reload that
+    // follows shows the server's truth.
+    held = false;
     release(json([trailer()]));
     await slow;
     expect(store.trailers).toEqual([]);
+  });
+
+  it('keeps an added trailer when another change lands while its reload is in flight', async () => {
+    let current: Trailer[] = [trailer()];
+    let release!: (r: Response) => void;
+    let held = false;
+    let reloadStarted!: () => void;
+    const reloadIssued = new Promise<void>((resolve) => (reloadStarted = resolve));
+    serve({
+      'GET /trailers': () => {
+        if (held) {
+          reloadStarted();
+          return new Promise<Response>((resolve) => (release = resolve));
+        }
+        return json(current);
+      },
+      'POST /trailers': () => {
+        const added = trailer({
+          id: 9,
+          youtube_id: 'newvideo1',
+          title: 'New',
+          cache_status: 'pending',
+          cached_url: null,
+          thumb_url: 'https://i.ytimg.com/vi/newvideo1/mqdefault.jpg',
+          download_attempts: 0,
+        });
+        current = [...current, added];
+        return json(added, 201);
+      },
+      'PATCH /trailers/1': () => {
+        current = current.map((t) => (t.id === 1 ? { ...t, active: false } : t));
+        return json(current[0]);
+      },
+    });
+    const store = useTrailersStore();
+    await store.refresh();
+    held = true;
+    // The add's reload is in flight when a toggle lands on another row.
+    const adding = store.add('newvideo1', 'New');
+    await reloadIssued;
+    await store.patch(1, { active: false });
+    // The reload answers with both rows, but it started before the toggle, so
+    // it is stale. Dropping it would leave the added row missing until a
+    // manual refresh, so the store loads again instead.
+    held = false;
+    release(json(current));
+    await adding;
+    expect(store.trailers?.map((t) => t.id)).toEqual([1, 9]);
+    expect(store.trailers?.find((t) => t.id === 1)?.active).toBe(false);
   });
 
   it('says "already there" from the 200, even when the list never loaded', async () => {

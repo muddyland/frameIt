@@ -182,4 +182,83 @@ describe('posters store', () => {
     expect(store.posters?.map((p) => p.id)).toEqual([1, 3]);
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/posters/2')).toBe(true);
   });
+
+  it('does not let a slow load bring back a removed poster', async () => {
+    let current: Poster[] = [...POSTERS];
+    let release!: (r: Response) => void;
+    let held = false;
+    let loadStarted!: () => void;
+    const loadIssued = new Promise<void>((resolve) => (loadStarted = resolve));
+    serve({
+      'GET /posters': () => {
+        if (held) {
+          loadStarted();
+          return new Promise<Response>((resolve) => (release = resolve));
+        }
+        return json(current);
+      },
+      'DELETE /posters/2': () => {
+        current = current.filter((p) => p.id !== 2);
+        return new Response(null, { status: 204 });
+      },
+    });
+    const store = usePostersStore();
+    await store.load();
+    held = true;
+    const slow = store.load();
+    await loadIssued;
+    await store.remove(2);
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 3]);
+    // Answered before the delete, arriving after it: it claims the poster is
+    // still there. The delete marks the answer stale, and the reload that
+    // follows shows the server's truth.
+    held = false;
+    release(json(POSTERS));
+    await slow;
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 3]);
+  });
+
+  it('still shows an uploaded poster when a delete lands during the reload', async () => {
+    const uploaded = poster({ id: 4, filename: 'four.jpg', url: '/images/four.jpg' });
+    let current: Poster[] = [...POSTERS];
+    let release!: (r: Response) => void;
+    let held = false;
+    let reloadStarted!: () => void;
+    const reloadIssued = new Promise<void>((resolve) => (reloadStarted = resolve));
+    serve({
+      'GET /posters': () => {
+        if (held) {
+          reloadStarted();
+          return new Promise<Response>((resolve) => (release = resolve));
+        }
+        return json(current);
+      },
+      'POST /posters': () => {
+        current = [...current, uploaded];
+        return json(uploaded, 201);
+      },
+      'DELETE /posters/1': () => {
+        current = current.filter((p) => p.id !== 1);
+        return new Response(null, { status: 204 });
+      },
+    });
+    const store = usePostersStore();
+    await store.load();
+    held = true;
+    // The upload's reload is in flight when a delete lands on another poster.
+    const uploading = store.upload(
+      [new File(['x'], 'four.jpg', { type: 'image/jpeg' })],
+      { titleAbove: '', titleBelow: '', active: true },
+    );
+    await reloadIssued;
+    await store.remove(1);
+    // The reload answers with the upload but the poster deleted since, and it
+    // started before the delete, so it is stale. Dropping it would lose the
+    // uploaded poster, so the store loads again: the upload stays, the
+    // deleted one does not come back.
+    held = false;
+    release(json([...POSTERS, uploaded]));
+    await uploading;
+    expect(store.posters?.map((p) => p.id)).toEqual([2, 3, 4]);
+  });
 });

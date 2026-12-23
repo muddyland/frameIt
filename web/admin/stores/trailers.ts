@@ -32,6 +32,13 @@ export const useTrailersStore = defineStore('trailers', () => {
   let seq = 0;
   /** The highest refresh number whose answer has been written to the store. */
   let applied = 0;
+  /**
+   * True once a mutation has marked in-flight refreshes stale. The stale
+   * answer's reload consumes it: dropping the answer alone would lose the
+   * work the refresh was meant to bring in, a row added while another change
+   * landed, say.
+   */
+  let staleByChange = false;
 
   /**
    * Loads the library. A manual refresh awaits it and can catch the failure;
@@ -42,18 +49,37 @@ export const useTrailersStore = defineStore('trailers', () => {
     try {
       const list = await api.get<Trailer[]>('/trailers', { signal, timeoutMs: POLL_TIMEOUT_MS });
       if (signal?.aborted) return;
-      // A newer refresh has already answered; this one is stale.
-      if (n < applied) return;
+      // A newer refresh has already answered, or a mutation landed while this
+      // was in flight; this answer is older than what the store holds.
+      if (n < applied) {
+        await superseded(signal);
+        return;
+      }
       applied = n;
       trailers.value = list;
       error.value = null;
     } catch (e) {
       if (signal?.aborted) return;
-      if (n < applied) return;
+      if (n < applied) {
+        await superseded(signal);
+        return;
+      }
       applied = n;
       error.value = message(e);
       throw e;
     }
+  }
+
+  /**
+   * A refresh was answered by a mutation rather than a newer refresh: load
+   * again, so the list shows the mutation and the work this refresh was meant
+   * to bring together. A newer refresh's answer needs no reload; it is
+   * already the newest.
+   */
+  async function superseded(signal?: AbortSignal) {
+    if (!staleByChange) return;
+    staleByChange = false;
+    await refresh(signal);
   }
 
   /**
@@ -63,6 +89,7 @@ export const useTrailersStore = defineStore('trailers', () => {
    */
   function change(edit: (list: Trailer[]) => Trailer[]) {
     applied = ++seq;
+    staleByChange = true;
     if (trailers.value) trailers.value = edit(trailers.value);
   }
 

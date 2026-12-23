@@ -38,16 +38,57 @@ export const usePostersStore = defineStore('posters', () => {
   /** The ids in the order the server last reported, for the reorder rollback. */
   let serverOrder: number[] | null = null;
 
+  /** Loads are numbered in the order they start; only the newest applied number counts. */
+  let seq = 0;
+  /** The highest load number whose answer has been written to the store. */
+  let applied = 0;
+  /**
+   * True once a mutation has marked in-flight loads stale. The stale answer's
+   * reload consumes it: dropping the answer alone would lose the work the
+   * load was meant to bring in, posters uploaded while it ran, say.
+   */
+  let staleByChange = false;
+
   /** Loads the library. Sets `error` and resolves; the view shows the banner. */
   async function load() {
+    const n = ++seq;
     try {
       const list = await api.get<Poster[]>('/posters', { timeoutMs: POLL_TIMEOUT_MS });
+      // A newer load has already answered, or a mutation landed while this
+      // was in flight; this answer is older than what the store holds.
+      if (n < applied) {
+        await superseded();
+        return;
+      }
+      applied = n;
       posters.value = list;
       serverOrder = list.map((p) => p.id);
       error.value = null;
     } catch (e) {
+      if (n < applied) {
+        await superseded();
+        return;
+      }
+      applied = n;
       error.value = message(e);
     }
+  }
+
+  /**
+   * A load was answered by a mutation rather than a newer load: load again, so
+   * the list shows the mutation and the work this load was meant to bring
+   * together. A newer load's answer needs no reload; it is already the newest.
+   */
+  async function superseded() {
+    if (!staleByChange) return;
+    staleByChange = false;
+    await load();
+  }
+
+  /** Marks a mutation done: loads in flight were answered before it, so stale. */
+  function changed() {
+    applied = ++seq;
+    staleByChange = true;
   }
 
   /**
@@ -114,6 +155,8 @@ export const usePostersStore = defineStore('posters', () => {
     if (ids.join(',') === serverOrder.join(',')) return;
     try {
       await api.post('/posters/reorder', { ids });
+      // A load in flight would answer with the old order.
+      changed();
       serverOrder = ids;
     } catch (e) {
       await load();
@@ -124,6 +167,7 @@ export const usePostersStore = defineStore('posters', () => {
   /** Patches one poster and takes the row from the answer, so a null title and a blank one stay distinct. */
   async function patch(id: number, changes: PosterChanges): Promise<Poster> {
     const updated = await api.patch<Poster>(`/posters/${id}`, changes);
+    changed();
     const list = posters.value;
     if (list) posters.value = list.map((p) => (p.id === id ? updated : p));
     return updated;
@@ -131,6 +175,7 @@ export const usePostersStore = defineStore('posters', () => {
 
   async function remove(id: number) {
     await api.delete(`/posters/${id}`);
+    changed();
     const list = posters.value;
     if (list) posters.value = list.filter((p) => p.id !== id);
   }
