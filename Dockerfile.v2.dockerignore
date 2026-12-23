@@ -6,6 +6,7 @@
 !rust-toolchain.toml
 !crates
 !web
+!ci/cross_libs.py
 !ci/zigbuild-requirements.txt
 !ci/ytdlp-requirements.txt
 web/node_modules
