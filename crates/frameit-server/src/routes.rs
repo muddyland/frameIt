@@ -19,7 +19,10 @@ use axum::{
 
 use crate::error::{api_method_not_allowed, api_not_found};
 use crate::state::AppState;
-use crate::{agents, api_tokens, auth, enrollment, healthz, posters, settings, trailers};
+use crate::{
+    agents, api_tokens, auth, enrollment, frames, healthz, kiosk, now_playing, posters, settings,
+    trailers,
+};
 
 /// Largest body the API reads, except on [`ApiRoute::upload`] routes. JSON
 /// bodies need no more than a few KiB.
@@ -136,6 +139,57 @@ pub fn api_routes() -> Vec<ApiRoute> {
             Public,
             get(agents::download),
         ),
+        // frames
+        r("/frames", Method::GET, Admin, get(frames::list)),
+        r(
+            "/frames/apply-defaults",
+            Method::POST,
+            Admin,
+            post(frames::apply_defaults),
+        ),
+        r("/frames/{id}", Method::GET, Admin, get(frames::get)),
+        r("/frames/{id}", Method::PATCH, Admin, patch(frames::patch)),
+        r(
+            "/frames/{id}",
+            Method::DELETE,
+            Admin,
+            delete(frames::delete),
+        ),
+        r(
+            "/frames/{id}/command",
+            Method::POST,
+            Admin,
+            post(frames::command),
+        ),
+        r(
+            "/dashboard/summary",
+            Method::GET,
+            Admin,
+            get(frames::dashboard_summary),
+        ),
+        // Public: `Kiosk`, their first argument, takes the frame token or an
+        // admin.
+        r(
+            "/kiosk/{id}/config",
+            Method::GET,
+            Public,
+            get(kiosk::config),
+        ),
+        r("/kiosk/{id}/next", Method::GET, Public, get(kiosk::next)),
+        r(
+            "/kiosk/{id}/events",
+            Method::GET,
+            Public,
+            get(kiosk::events),
+        ),
+        // Public: checks its own bearer token.
+        r(
+            "/now-playing",
+            Method::POST,
+            Public,
+            post(now_playing::webhook),
+        )
+        .upload(),
         // settings
         r("/settings", Method::GET, Admin, get(settings::get)),
         r("/settings", Method::PATCH, Admin, patch(settings::patch)),

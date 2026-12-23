@@ -32,6 +32,12 @@ pub async fn run(state: AppState) {
 }
 
 pub async fn run_once(state: &AppState) {
+    if let Err(e) = prune_frame_logs(state).await {
+        tracing::error!("[maintenance] pruning the frame log failed: {e}");
+    }
+    if let Err(e) = remove_expired_enrollment_tokens(state).await {
+        tracing::error!("[maintenance] removing expired enrollment tokens failed: {e}");
+    }
     if let Err(e) = sweep_orphan_videos(state).await {
         tracing::error!("[maintenance] video sweep failed: {e}");
     }
@@ -42,6 +48,39 @@ async fn requeue(state: &AppState) {
     if let Err(e) = requeue_pending_downloads(state).await {
         tracing::error!("[maintenance] requeueing downloads failed: {e}");
     }
+}
+
+/// Deletes log rows older than the `log_retention_days` setting and returns how
+/// many. Without that setting history is kept forever.
+pub async fn prune_frame_logs(state: &AppState) -> Result<u64, sqlx::Error> {
+    // With no retention set the comparison is with NULL, which matches nothing.
+    let removed = sqlx::query(
+        "DELETE FROM frame_log WHERE shown_at < \
+         ? - (SELECT NULLIF(log_retention_days, 0) FROM settings WHERE id = 1) * 86400",
+    )
+    .bind(now())
+    .execute(&state.db.write)
+    .await?
+    .rows_affected();
+    if removed > 0 {
+        tracing::info!("[maintenance] pruned {removed} frame log row(s)");
+    }
+    Ok(removed)
+}
+
+/// Deletes enrollment tokens that expired unused and returns how many. Used ones
+/// stay: they are the record of which token became which frame.
+pub async fn remove_expired_enrollment_tokens(state: &AppState) -> Result<u64, sqlx::Error> {
+    let removed =
+        sqlx::query("DELETE FROM enrollment_token WHERE used_at IS NULL AND expires_at <= ?")
+            .bind(now())
+            .execute(&state.db.write)
+            .await?
+            .rows_affected();
+    if removed > 0 {
+        tracing::info!("[maintenance] removed {removed} expired enrollment token(s)");
+    }
+    Ok(removed)
 }
 
 /// Deletes cached media with no trailer row and returns how many files. Files of

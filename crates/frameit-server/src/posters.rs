@@ -5,28 +5,22 @@
 //! upload form can't send null, so there an empty title means the default, as
 //! it did in v1.
 
-use std::path::{Path, PathBuf};
-
 use axum::{
     Json,
-    extract::{
-        Multipart, State,
-        multipart::{Field, MultipartError},
-    },
+    extract::{Multipart, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
 
 use crate::auth::Admin;
-use crate::config::hex;
 use crate::error::{ApiError, ApiJson, ApiPath, ApiResult};
 use crate::input::{self, MAX_TITLE};
-use crate::media::{ImageFormat, SNIFF_LEN, is_poster_name, sniff_image_format};
+use crate::media::is_poster_name;
 use crate::settings::{self, want_int};
 use crate::state::AppState;
 use crate::time::{now, rfc3339};
+use crate::upload::{TempFile, multipart_error, random_name, receive_image};
 
 #[derive(sqlx::FromRow)]
 struct PosterRow {
@@ -68,62 +62,7 @@ pub async fn list(_admin: Admin, State(state): State<AppState>) -> ApiResult<Jso
 
 // ── Upload ──────────────────────────────────────────────────────────────────
 
-/// A file that is deleted when dropped, unless it was moved into place. Covers
-/// every way an upload can end early, a client hanging up included.
-struct TempFile(PathBuf);
-
-impl TempFile {
-    fn keep(mut self) {
-        self.0 = PathBuf::new();
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        // Fails harmlessly after a rename (gone) or `keep` (no path).
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-fn multipart_error(e: MultipartError) -> ApiError {
-    ApiError::new(e.status(), e.body_text())
-}
-
-fn random_name() -> ApiResult<String> {
-    let mut raw = [0u8; 16];
-    getrandom::fill(&mut raw).map_err(ApiError::internal)?;
-    Ok(hex(&raw))
-}
-
-/// Streams the upload to a temporary file next to its destination, checking the
-/// magic bytes before more than the first chunk is written.
-async fn receive(mut field: Field<'_>, dir: &Path) -> ApiResult<(TempFile, ImageFormat)> {
-    let not_an_image =
-        || ApiError::bad_request("that file is not a valid JPEG, PNG, WebP or GIF image");
-    let tmp = TempFile(dir.join(format!(".upload-{}", random_name()?)));
-    let mut out = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp.0)
-        .await
-        .map_err(ApiError::internal)?;
-    let mut head: Vec<u8> = Vec::with_capacity(SNIFF_LEN);
-    let mut format = None;
-    while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
-        if format.is_none() {
-            let need = SNIFF_LEN - head.len();
-            head.extend_from_slice(&chunk[..chunk.len().min(need)]);
-            if head.len() == SNIFF_LEN {
-                format = Some(sniff_image_format(&head).ok_or_else(not_an_image)?);
-            }
-        }
-        out.write_all(&chunk).await.map_err(ApiError::internal)?;
-    }
-    // Still undecided: shorter than any real image.
-    let format = format.ok_or_else(not_an_image)?;
-    out.flush().await.map_err(ApiError::internal)?;
-    Ok((tmp, format))
-}
+const NOT_AN_IMAGE: &str = "that file is not a valid JPEG, PNG, WebP or GIF image";
 
 /// `POST /api/posters`, multipart: `file`, and optionally `title_above`,
 /// `title_below`, `active`. The stored name is random; the client's file name
@@ -143,7 +82,7 @@ pub async fn upload(
             "file" if file.is_some() => {
                 return Err(ApiError::bad_request("send one 'file' at a time"));
             }
-            "file" => file = Some(receive(field, dir).await?),
+            "file" => file = Some(receive_image(field, dir, NOT_AN_IMAGE).await?),
             "title_above" | "title_below" => {
                 let text = field.text().await.map_err(multipart_error)?;
                 let title =
@@ -167,11 +106,11 @@ pub async fn upload(
 
     let filename = format!("{}.{}", random_name()?, format.extension());
     let path = dir.join(&filename);
-    tokio::fs::rename(&tmp.0, &path)
+    tokio::fs::rename(tmp.path(), &path)
         .await
         .map_err(ApiError::internal)?;
     // From here the guard covers the final name, until the row exists.
-    let stored = TempFile(path);
+    let stored = TempFile::new(path);
     // New posters go last; the rest of the order is the admin's.
     let row: PosterRow = sqlx::query_as(
         "INSERT INTO poster (filename, title_above, title_below, active, created_at, sort_order) \

@@ -166,7 +166,9 @@ async fn public_routes_answer_without_credentials() {
             .body(Body::from("{}"))
             .unwrap();
         let resp = s.send(req).await;
-        assert_ne!(resp.status, StatusCode::UNAUTHORIZED, "{} {uri}", r.method);
+        // It may ask for a credential of its own (a frame's token, say), but
+        // not for an admin.
+        assert_ne!(resp.detail(), "not authenticated", "{} {uri}", r.method);
         // A handler may have nothing to serve (no agent builds here), but it
         // must be the handler that says so, not the router's fallback.
         assert!(

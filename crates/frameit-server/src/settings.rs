@@ -86,7 +86,7 @@ pub enum Field {
     Text(String),
 }
 
-type Validator = fn(&Map<String, Value>, &'static str) -> Result<Field, ApiError>;
+pub(crate) type Validator = fn(&Map<String, Value>, &'static str) -> Result<Field, ApiError>;
 
 /// (JSON key = column name, validator). The column names here are the only
 /// ones that can reach the UPDATE statement.
@@ -136,7 +136,15 @@ const FIELDS: &[(&str, Validator)] = &[
 
 /// Validates every known key in `body`; the changes to write, in order.
 pub fn validate(body: &Map<String, Value>) -> Result<Vec<(&'static str, Field)>, ApiError> {
-    FIELDS
+    validate_fields(FIELDS, body)
+}
+
+/// [`validate`] for any table of fields.
+pub(crate) fn validate_fields(
+    fields: &[(&'static str, Validator)],
+    body: &Map<String, Value>,
+) -> Result<Vec<(&'static str, Field)>, ApiError> {
+    fields
         .iter()
         .filter(|(k, _)| body.contains_key(*k))
         .map(|(k, f)| f(body, k).map(|v| (*k, v)))
@@ -203,7 +211,11 @@ fn bad(msg: String) -> ApiError {
 
 /// `want_str(...) or None`: null is "", not text is a 400, then trimmed and
 /// length-checked in characters; empty is stored as NULL.
-fn text_or_null(body: &Map<String, Value>, key: &str, max_len: usize) -> Result<Field, ApiError> {
+pub(crate) fn text_or_null(
+    body: &Map<String, Value>,
+    key: &str,
+    max_len: usize,
+) -> Result<Field, ApiError> {
     let s = match body.get(key) {
         None | Some(Value::Null) => "",
         Some(Value::String(s)) => s.trim(),
@@ -289,7 +301,11 @@ pub(crate) fn want_int(
     Ok(Field::Int(n))
 }
 
-fn int_choice(body: &Map<String, Value>, key: &str, choices: &[i64]) -> Result<Field, ApiError> {
+pub(crate) fn int_choice(
+    body: &Map<String, Value>,
+    key: &str,
+    choices: &[i64],
+) -> Result<Field, ApiError> {
     match body.get(key).and_then(Value::as_i64) {
         Some(n) if choices.contains(&n) => Ok(Field::Int(n)),
         _ => {
@@ -299,7 +315,7 @@ fn int_choice(body: &Map<String, Value>, key: &str, choices: &[i64]) -> Result<F
     }
 }
 
-fn str_choice(
+pub(crate) fn str_choice(
     body: &Map<String, Value>,
     key: &str,
     choices: &[&str],

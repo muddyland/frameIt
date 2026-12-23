@@ -35,9 +35,17 @@ pub struct TrailerRow {
     pub last_error: Option<String>,
 }
 
+/// The local thumbnail once the trailer is cached, YouTube's until then.
+pub fn thumb_url(youtube_id: &str, cache_status: Option<&str>) -> String {
+    if cache_status == Some("ready") {
+        format!("/videos/{youtube_id}.jpg")
+    } else {
+        format!("{THUMBNAIL_ORIGIN}/vi/{youtube_id}/mqdefault.jpg")
+    }
+}
+
 impl TrailerRow {
     fn to_json(&self) -> Value {
-        let ready = self.cache_status.as_deref() == Some("ready");
         json!({
             "id": self.id,
             "youtube_id": self.youtube_id,
@@ -46,11 +54,7 @@ impl TrailerRow {
             "created_at": rfc3339(self.created_at),
             "cache_status": self.cache_status,
             "cached_url": self.cached_filename.as_ref().map(|f| format!("/videos/{f}")),
-            "thumb_url": if ready {
-                format!("/videos/{}.jpg", self.youtube_id)
-            } else {
-                format!("{THUMBNAIL_ORIGIN}/vi/{}/mqdefault.jpg", self.youtube_id)
-            },
+            "thumb_url": thumb_url(&self.youtube_id, self.cache_status.as_deref()),
             "download_attempts": self.download_attempts,
             "last_error": self.last_error,
         })

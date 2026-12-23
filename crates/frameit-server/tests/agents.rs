@@ -1128,6 +1128,26 @@ async fn the_manifest_and_the_downloads_need_no_credential() {
 }
 
 #[tokio::test]
+async fn the_frame_shows_its_agent_until_it_is_deleted() {
+    let (rig, mut agent) = Rig::new().await;
+    let url = format!("/api/frames/{}", rig.cred.frame_id);
+    let hello = fixture("agent-hello");
+    let shown = rig.api().get(&url).await.json()["agent"].take();
+    assert_eq!(shown["connected"], true);
+    for field in ["version", "arch", "hostname", "os"] {
+        assert_eq!(shown[field], hello[field], "{field}");
+    }
+    assert!(shown["last_seen"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(rig.api().get("/api/frames").await.json()[0]["agent"], shown);
+
+    let r = rig.api().delete(&url).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(agent.closed().await, 4401);
+    let again = Agent::dial(rig.addr, Some(&rig.cred.bearer())).await;
+    assert_eq!(again.err(), Some(StatusCode::UNAUTHORIZED));
+}
+
+#[tokio::test]
 async fn an_update_without_params_offers_the_bundled_build() {
     let bins = tempfile::tempdir().unwrap();
     // The fake agent's hello says `arm`.

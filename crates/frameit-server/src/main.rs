@@ -80,11 +80,14 @@ fn serve() -> ExitCode {
         tracing::info!("frameit-server {} listening on {bind}", version());
         let db = state.db.clone();
         let agents = state.hub.clone();
+        let events = state.events.clone();
         let workers = Workers::start(&state);
         // ConnectInfo: the TCP peer, which client_ip falls back to.
         let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
-        let stopping = async {
+        let stopping = async move {
             hub::shutdown_on(shutdown_signal(), agents).await;
+            // The kiosks' event streams never end by themselves.
+            events.close_all();
             // Before the open connections drain, not after: a kiosk streaming a
             // video can hold that up until the container is killed, and a
             // download would then stay claimed for two hours.

@@ -25,12 +25,12 @@ unset.
 | `SECRET_KEY` | unset | Signs admin sessions and derives every frame token. At least 16 characters. Unset: read from `DATA_DIR/secret.key`, created (random, 64 hex, mode 0600) if missing. An existing key file with looser permissions is tightened to 0600, never regenerated, so v1's key carries over and its kiosk URLs and frame tokens stay valid. Changing the key signs every admin out and invalidates every frame token. |
 | `TRUSTED_PROXY_HOPS` | `1` | Reverse proxies in front of the server (0-16). The client address (login and enrollment throttling, logs) is the Nth `X-Forwarded-For` entry from the right, and only that: entries further left are client-supplied and ignored. `X-Forwarded-Proto` and `X-Forwarded-Host` are read by the same rule, for the server address in install commands and kiosk URLs (`https` and `wss` both mean https); without them it is plain http and `Host`. Fewer entries than N, or `0`: the TCP peer. **Set `0` when clients reach the server directly**; otherwise anyone can pick their own address and dodge the login lockout. |
 | `FORCE_HTTPS` | off | `1`/`true`/`yes`/`on`: the session cookie gets `Secure`, and every response sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`. Only for a deployment actually served over HTTPS: on plain HTTP the browser drops a Secure cookie and nobody can sign in. |
-| `MAX_UPLOAD_MB` | `16` | Largest poster upload (1-4096), the whole request counted. Every other API body stops at 1 MiB. |
+| `MAX_UPLOAD_MB` | `16` | Largest poster or now-playing artwork upload (1-4096), the whole request counted. Every other API body stops at 1 MiB. |
 | `MAX_DOWNLOAD_MB` | `600` | Largest trailer download (1-65536). yt-dlp applies it to each stream, and not at all to a video served in segments (HLS). So that a trailer can't fill the disk under the database, a download only starts with twice this plus 256 MB free in `VIDEOS_DIR`, and is stopped when its files take more than twice this plus 128 MB. |
 | `YTDLP_BIN` | `/usr/local/bin/yt-dlp` | yt-dlp, run for each trailer download. Missing: the server starts anyway and trailers play from YouTube. The three `*_BIN` paths must be absolute. |
 | `DENO_BIN` | `/usr/local/bin/deno` | The JavaScript runtime yt-dlp uses for YouTube. |
 | `FFMPEG_BIN` | `/usr/bin/ffmpeg` | Merges separate video and audio streams, for 720p. `ffprobe` is expected next to it. Missing: only pre-merged streams, usually 480p or less. |
-| `MAINTENANCE_INTERVAL_SECONDS` | `900` | How often the maintenance sweep runs (10 s to 7 days): log retention, orphaned videos, stalled downloads (#6, #7). |
+| `MAINTENANCE_INTERVAL_SECONDS` | `900` | How often the maintenance sweep runs (10 s to 7 days): log retention, expired enrollment tokens, orphaned videos, stalled downloads. |
 | `FRAMEIT_DISABLE_WORKERS` | off | `1`: no download worker or maintenance sweep (tests, one-shot commands). |
 | `RUST_LOG` | `info` | Log filter (`tracing-subscriber` syntax), e.g. `frameit_server=debug`. |
 
@@ -110,6 +110,39 @@ answers an anonymous request with anything but 401.
   an error in the log.
 
 The connection handling and its limits are in `src/hub.rs`.
+
+## Frames and the kiosk
+
+- `GET /api/frames` and `GET`/`PATCH`/`DELETE /api/frames/{id}`. A frame's
+  `agent` is `null` until one has been enrolled, and `preview` is what it showed
+  last. Deleting a frame also closes its agent's connection and its kiosk's
+  event stream.
+- `POST /api/frames/{id}/command {command}` (`next` or `refresh`) reaches the
+  kiosks that are connected at that moment. It isn't kept for later.
+- `GET /api/kiosk/{id}/config`, `/next` and `/events` take the frame token
+  (`X-Frame-Token` or `?t=`) or an admin session or API token, for a preview. A
+  wrong token is a 401 even with an admin session. A preview doesn't make the
+  frame count as online, but it does take a turn in the frame's rotation.
+- `/config` returns `frame_id`, `name`, `rotation` and `interval_seconds`.
+- `/next` returns one of the types `poster`, `trailer`, `now_playing` or
+  `empty`. The rules are in `src/selection.rs`.
+- `/events` is a stream of server-sent events whose data is JSON with a `type`:
+  `command`, `config`, `now_playing` or `display`. Nothing is replayed, so read
+  `/config` and `/next` again after connecting. A reader that falls more than 64
+  events behind loses the oldest.
+
+`?t=` puts the token in the URL, where a reverse proxy may log it. Use the header
+for everything but `EventSource`, which can't send one.
+
+## Now playing
+
+`POST /api/now-playing` takes the v1 form with the token from
+`POST /api/settings/now-playing-token` as the bearer: `state` (`playing`,
+`paused`, `idle` or `off`), and optionally `entity_id`, `title`, `artist`,
+`album`, an `image` file (JPEG, PNG or WebP) and `artwork=none`. Without an image
+the form may be urlencoded. An update that has neither `image` nor `artwork`
+keeps the stored artwork. Frames with `show_now_playing` show it while it is
+playing or paused, until no update has come for `now_playing_stale_seconds`.
 
 ## Posters and trailers
 
