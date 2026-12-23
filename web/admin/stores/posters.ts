@@ -49,6 +49,12 @@ export const usePostersStore = defineStore('posters', () => {
    */
   let staleByChange = false;
 
+  /** The order of the newest reorder still in flight. */
+  let pending: number[] | null = null;
+  /** Reorders are numbered as they are sent; the newest that succeeded sets serverOrder. */
+  let sent = 0;
+  let saved = 0;
+
   /** Loads the library. Sets `error` and resolves; the view shows the banner. */
   async function load() {
     const n = ++seq;
@@ -63,6 +69,8 @@ export const usePostersStore = defineStore('posters', () => {
       applied = n;
       posters.value = list;
       serverOrder = list.map((p) => p.id);
+      // The answer may predate a reorder in flight: keep the order being saved.
+      if (pending) sortBy(pending);
       error.value = null;
     } catch (e) {
       if (n < applied) {
@@ -139,14 +147,17 @@ export const usePostersStore = defineStore('posters', () => {
     posters.value = next;
   }
 
-  /** Drops a preview that was never committed: back to the server's order. */
+  /** Sorts the grid by `order`; a poster it doesn't name goes last. */
+  function sortBy(order: number[]) {
+    const place = new Map(order.map((id, i) => [id, i]));
+    const at = (p: Poster) => place.get(p.id) ?? place.size;
+    if (posters.value) posters.value = [...posters.value].sort((a, b) => at(a) - at(b));
+  }
+
+  /** Drops a preview that was never committed: back to the order being saved, or the server's. */
   function cancelOrder() {
-    const list = posters.value;
-    if (!list || serverOrder === null) return;
-    const place = new Map(serverOrder.map((id, i) => [id, i]));
-    // A poster the server's order doesn't know yet — uploaded since the last
-    // load, say — goes last, not first.
-    posters.value = [...list].sort((a, b) => (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size));
+    const order = pending ?? serverOrder;
+    if (order) sortBy(order);
   }
 
   /** Sends the current local order to `POST /posters/reorder`. Throws on failure; the list then holds the server's order. */
@@ -154,19 +165,25 @@ export const usePostersStore = defineStore('posters', () => {
     const list = posters.value;
     if (!list || serverOrder === null) return;
     const ids = list.map((p) => p.id);
-    if (ids.join(',') === serverOrder.join(',')) return;
+    if (ids.join(',') === (pending ?? serverOrder).join(',')) return;
+    const n = ++sent;
+    pending = ids;
     try {
       await api.post('/posters/reorder', { ids });
       // A load in flight would answer with the old order.
       changed();
-      // A load that answered during the POST put the old order back.
-      const overwritten = posters.value?.map((p) => p.id).join(',') === serverOrder.join(',');
-      serverOrder = ids;
-      if (overwritten) cancelOrder();
+      // A newer reorder may have answered first: its order counts.
+      if (n > saved) {
+        saved = n;
+        serverOrder = ids;
+      }
+      if (pending === ids) pending = null;
     } catch (e) {
-      // Restore before reloading: the reload below can fail too, and the grid
-      // must not keep an order the server never got.
-      cancelOrder();
+      // Restore before reloading: the reload can fail too.
+      if (pending === ids) {
+        pending = null;
+        cancelOrder();
+      }
       await load();
       throw e;
     }

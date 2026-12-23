@@ -427,4 +427,245 @@ describe('posters store', () => {
     await slow;
     expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
   });
+
+  it('keeps the newer of two overlapping reorders when their answers arrive out of order', async () => {
+    // #39 case A: two drags commit in quick succession and the second POST
+    // answers first. The first answer must not re-sort the grid back to its
+    // own, older order: the server holds the second one.
+    const server = reorderServer();
+    const calls = serve({
+      'GET /posters': () => json(server.list()),
+      'POST /posters/reorder': server.handler(),
+    });
+    const store = usePostersStore();
+    await store.load();
+
+    store.previewMove(3, 0);
+    const first = store.commitOrder();
+    store.previewMove(1, 0);
+    const second = store.commitOrder();
+    await server.arrived(2);
+    expect(server.order()).toEqual([1, 3, 2]);
+
+    // The second answer arrives first, then the first.
+    server.release(1);
+    await second;
+    server.release(0);
+    await first;
+
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 3, 2]);
+    expect(server.order()).toEqual([1, 3, 2]);
+    expect(calls.filter((c) => c.path === '/posters/reorder')).toHaveLength(2);
+  });
+
+  it('keeps the order being saved when a drag preview is open as the reorder answers', async () => {
+    // #39 case B: a load answers mid-POST with the old order, the user starts
+    // the next drag, then the POST answers. The grid must not be repaired to
+    // an order older than the one being saved, and the next commit must not
+    // undo the first reorder.
+    const server = reorderServer();
+    let heldLoad = false;
+    let loadIssued!: () => void;
+    const loadStarted = new Promise<void>((resolve) => (loadIssued = resolve));
+    let releaseLoad!: (r: Response) => void;
+    const calls = serve({
+      'GET /posters': () => {
+        if (heldLoad) {
+          loadIssued();
+          return new Promise<Response>((resolve) => (releaseLoad = resolve));
+        }
+        return json(server.list());
+      },
+      'POST /posters/reorder': server.handler(),
+    });
+    const store = usePostersStore();
+    await store.load();
+
+    heldLoad = true;
+    const slow = store.load();
+    await loadStarted;
+    store.previewMove(3, 0);
+    const committing = store.commitOrder();
+    await server.arrived(1);
+
+    // The load answers with the old order while the POST is in flight; the
+    // grid keeps the order being saved.
+    heldLoad = false;
+    releaseLoad(json(POSTERS));
+    await slow;
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
+
+    // The next drag is a no-op against the kept order, and the commit after
+    // the POST answers must not send an order that undoes the first reorder.
+    store.previewMove(1, 1);
+    server.release(0);
+    await committing;
+    await store.commitOrder();
+    expect(server.order()).toEqual([3, 1, 2]);
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
+    expect(calls.filter((c) => c.path === '/posters/reorder')).toHaveLength(1);
+  });
+
+  it('keeps the order being saved when a delete lands mid-reorder', async () => {
+    // #39 case C: as case B, with remove(2) in place of the next drag. The
+    // grid shows the deletion on top of the kept order, not the old order.
+    const server = reorderServer();
+    let heldLoad = false;
+    let loadIssued!: () => void;
+    const loadStarted = new Promise<void>((resolve) => (loadIssued = resolve));
+    let releaseLoad!: (r: Response) => void;
+    serve({
+      'GET /posters': () => {
+        if (heldLoad) {
+          loadIssued();
+          return new Promise<Response>((resolve) => (releaseLoad = resolve));
+        }
+        return json(server.list());
+      },
+      'POST /posters/reorder': server.handler(),
+      'DELETE /posters/2': () => {
+        server.remove(2);
+        return new Response(null, { status: 204 });
+      },
+    });
+    const store = usePostersStore();
+    await store.load();
+
+    heldLoad = true;
+    const slow = store.load();
+    await loadStarted;
+    store.previewMove(3, 0);
+    const committing = store.commitOrder();
+    await server.arrived(1);
+
+    heldLoad = false;
+    releaseLoad(json(POSTERS));
+    await slow;
+    await store.remove(2);
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1]);
+
+    server.release(0);
+    await committing;
+    // The grid still shows the delete on top of the saved order, and the
+    // server agrees: 3 first, 2 gone.
+    expect(server.order()).toEqual([3, 1]);
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1]);
+  });
+
+  it('sorts a poster the saved order does not name last when a load answers mid-reorder', async () => {
+    // #39 case D: the fallback of sortBy. A load answers mid-POST with a
+    // poster the order being saved does not know (uploaded while it ran):
+    // that poster goes last, not first. This passes with `?? place.size`
+    // and fails with `?? 0`.
+    const server = reorderServer();
+    let heldLoad = false;
+    let loadIssued!: () => void;
+    const loadStarted = new Promise<void>((resolve) => (loadIssued = resolve));
+    let releaseLoad!: (r: Response) => void;
+    const uploaded = poster({ id: 4, filename: 'four.jpg', url: '/images/four.jpg' });
+    serve({
+      'GET /posters': () => {
+        if (heldLoad) {
+          loadIssued();
+          return new Promise<Response>((resolve) => (releaseLoad = resolve));
+        }
+        return json(server.list());
+      },
+      'POST /posters/reorder': server.handler(),
+    });
+    const store = usePostersStore();
+    await store.load();
+
+    heldLoad = true;
+    const slow = store.load();
+    await loadStarted;
+    store.previewMove(3, 0);
+    const committing = store.commitOrder();
+    await server.arrived(1);
+
+    // The load answers with the old order plus a poster uploaded since.
+    heldLoad = false;
+    releaseLoad(json([...POSTERS, uploaded]));
+    await slow;
+
+    server.release(0);
+    await committing;
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2, 4]);
+  });
+
+  it('sends a drag back to the old position even while the first reorder POST is in flight', async () => {
+    // #39 case E: drag 3 to the front, then back to the end before the POST
+    // answers. The second commit compares against the order being saved, not
+    // the stale server order, so it sends: the server must not keep the
+    // abandoned order.
+    const server = reorderServer();
+    const calls = serve({
+      'GET /posters': () => json(server.list()),
+      'POST /posters/reorder': server.handler(),
+    });
+    const store = usePostersStore();
+    await store.load();
+
+    store.previewMove(3, 0);
+    const first = store.commitOrder();
+    await server.arrived(1);
+    store.previewMove(3, 2);
+    const second = store.commitOrder();
+    await server.arrived(2);
+
+    expect(calls.filter((c) => c.path === '/posters/reorder')).toHaveLength(2);
+    server.release(0);
+    await first;
+    server.release(1);
+    await second;
+
+    expect(store.posters?.map((p) => p.id)).toEqual([1, 2, 3]);
+    expect(server.order()).toEqual([1, 2, 3]);
+  });
 });
+
+/**
+ * A reorder fake (#39): applies each reorder when its POST arrives and holds
+ * the answer until `release(i)`, so a test can answer POSTs out of order and
+ * watch what the store does in between.
+ */
+function reorderServer() {
+  let current: Poster[] = POSTERS.map((p) => ({ ...p }));
+  const held: Array<(r: Response) => void> = [];
+  const waiters: Array<() => void> = [];
+  let arrived = 0;
+  function noteArrival() {
+    arrived += 1;
+    waiters.shift()?.();
+  }
+  return {
+    /** The handler for `POST /posters/reorder`. */
+    handler(): Handler {
+      return (call) => {
+        const ids = (call.body as { ids: number[] }).ids;
+        const byId = new Map(current.map((p) => [p.id, p]));
+        current = ids.map((id) => byId.get(id)!);
+        noteArrival();
+        return new Promise<Response>((resolve) => held.push(resolve));
+      };
+    },
+    /** Removes a poster from the fake server's list. */
+    remove(id: number) {
+      current = current.filter((p) => p.id !== id);
+    },
+    /** The fake server's list, in its order. */
+    list: () => current.map((p) => ({ ...p })),
+    /** The fake server's order, by id. */
+    order: () => current.map((p) => p.id),
+    /** Resolves once at least `n` reorder POSTs have arrived. */
+    async arrived(n: number) {
+      while (arrived < n) {
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+    },
+    /** Releases the held answer of the nth POST (0 = first arrived). */
+    release(i: number) {
+      held[i](json({ ok: true }));
+    },
+  };
+}
