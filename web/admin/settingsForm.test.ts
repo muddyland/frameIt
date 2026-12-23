@@ -33,6 +33,9 @@ function form(over: Partial<SettingsForm> = {}): SettingsForm {
     titleBelow: '',
     titleAboveOptions: 'Now Playing',
     titleBelowOptions: '',
+    contentMode: 'pool',
+    pinnedType: '',
+    pinnedId: '',
     poolOrder: 'random',
     customWeight: false,
     weight: '30',
@@ -58,6 +61,28 @@ describe('formFrom', () => {
       titleBelow: 'Cinema Classics',
     });
   });
+
+  it('maps the content mode and the pinned item onto the inputs', () => {
+    expect(formFrom(settings())).toMatchObject({
+      contentMode: 'pool',
+      pinnedType: '',
+      pinnedId: '',
+    });
+    expect(
+      formFrom(settings({ default_content_mode: 'pinned', default_pinned_type: 'poster', default_pinned_id: 5 })),
+    ).toMatchObject({
+      contentMode: 'pinned',
+      pinnedType: 'poster',
+      pinnedId: '5',
+    });
+    // The server answers "" for a missing pinned type, and null for no item.
+    expect(
+      formFrom(settings({ default_content_mode: 'pinned', default_pinned_type: 'trailer', default_pinned_id: null })),
+    ).toMatchObject({
+      pinnedType: 'trailer',
+      pinnedId: '',
+    });
+  });
 });
 
 describe('validateForm', () => {
@@ -79,6 +104,28 @@ describe('validateForm', () => {
   it('rejects a rotation outside the four choices', () => {
     expect(validateForm(form({ rotation: '45' }))).toHaveProperty('rotation');
     expect(validateForm(form({ rotation: '270' })).rotation).toBeUndefined();
+  });
+
+  it('holds the pinned defaults to a real choice, but only in pinned mode', () => {
+    // Pool mode ignores the pinned fields entirely.
+    expect(validateForm(form())).toEqual({});
+    expect(validateForm(form({ contentMode: 'pinned' }))).toEqual({
+      pinnedType: 'Pick what to pin: a poster or a trailer.',
+      pinnedId: 'Pick the item to pin.',
+    });
+    expect(
+      validateForm(form({ contentMode: 'pinned', pinnedType: 'poster', pinnedId: '0' })),
+    ).toEqual({ pinnedId: 'Pick the item to pin.' });
+    expect(
+      validateForm(form({ contentMode: 'pinned', pinnedType: 'poster', pinnedId: '5' })),
+    ).toEqual({});
+    expect(
+      validateForm(form({ contentMode: 'pinned', pinnedType: 'trailer', pinnedId: '5' })),
+    ).toEqual({});
+    // A type outside the two choices is refused, as FIELDS does.
+    expect(
+      validateForm(form({ contentMode: 'pinned', pinnedType: 'frame', pinnedId: '5' })),
+    ).toEqual({ pinnedType: 'Pick what to pin: a poster or a trailer.' });
   });
 
   it('holds the text options to 4000 characters', () => {
@@ -163,6 +210,46 @@ describe('changesFrom', () => {
   it('sends null when the retention is cleared', () => {
     expect(changesFrom(form({ retention: '' }), settings({ log_retention_days: 30 }))).toEqual({
       log_retention_days: null,
+    });
+  });
+
+  it('leaves the saved pinned item alone while the mode is pool', () => {
+    // The pair is hidden in pool mode; a half-made edit must not wipe it.
+    expect(
+      changesFrom(
+        form({ contentMode: 'pool', pinnedType: 'trailer', pinnedId: '' }),
+        settings({ default_content_mode: 'pinned', default_pinned_type: 'poster', default_pinned_id: 5 }),
+      ),
+    ).toEqual({ default_content_mode: 'pool' });
+  });
+
+  it('sends the content mode and the pinned item as the server words them', () => {
+    // Unchanged: nothing sent.
+    expect(changesFrom(form(), settings())).toEqual({});
+    expect(changesFrom(form({ contentMode: 'pinned' }), settings({ default_content_mode: 'pinned' }))).toEqual({});
+
+    const mode = changesFrom(form({ contentMode: 'pinned' }), settings());
+    expect(mode).toEqual({ default_content_mode: 'pinned' });
+
+    // The pinned pair goes out together when the mode turns on.
+    const pinned = changesFrom(
+      form({ contentMode: 'pinned', pinnedType: 'poster', pinnedId: '5' }),
+      settings(),
+    );
+    expect(pinned).toEqual({
+      default_content_mode: 'pinned',
+      default_pinned_type: 'poster',
+      default_pinned_id: 5,
+    });
+
+    // An empty item field means "no item", which the server stores as null.
+    const cleared = changesFrom(
+      form({ contentMode: 'pinned', pinnedType: '', pinnedId: '' }),
+      settings({ default_content_mode: 'pinned', default_pinned_type: 'poster', default_pinned_id: 5 }),
+    );
+    expect(cleared).toEqual({
+      default_pinned_type: '',
+      default_pinned_id: null,
     });
   });
 

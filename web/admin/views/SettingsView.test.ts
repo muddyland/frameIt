@@ -2,7 +2,7 @@ import { flushPromises, type DOMWrapper, type VueWrapper } from '@vue/test-utils
 import type { Router } from 'vue-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ApiToken, Settings } from '../api/types';
+import type { ApiToken, Poster, Settings, Trailer } from '../api/types';
 import { json, mountApp, resetClient, serve, SIGNED_IN, type Handler } from '../testing';
 
 const NOW = Date.parse('2026-12-22T08:00:00Z');
@@ -431,5 +431,133 @@ describe('settings page', () => {
     const dialog = openDialog();
     expect(dialog.text()).toContain('Current password');
     expect(dialog.findAll('input[type="password"]')).toHaveLength(3);
+  });
+});
+
+describe('content mode and pinned item', () => {
+  const POSTERS: Poster[] = [
+    {
+      id: 1,
+      filename: 'dune.jpg',
+      url: '/images/dune.jpg',
+      title_above: 'Dune',
+      title_below: null,
+      sort_order: 0,
+      active: true,
+      created_at: '2026-12-01T10:00:00Z',
+    },
+    {
+      // Inactive: the picker lists only what the rotation may actually show.
+      id: 2,
+      filename: 'blank.jpg',
+      url: '/images/blank.jpg',
+      title_above: null,
+      title_below: '',
+      sort_order: 1,
+      active: false,
+      created_at: '2026-12-02T10:00:00Z',
+    },
+  ];
+  const TRAILERS: Trailer[] = [
+    {
+      id: 7,
+      youtube_id: 'other00000',
+      title: 'Alien',
+      active: true,
+      created_at: '2026-12-03T10:00:00Z',
+      cache_status: 'ready',
+      cached_url: '/videos/other00000.mp4',
+      thumb_url: '/videos/other00000.jpg',
+      download_attempts: 1,
+      last_error: null,
+    },
+  ];
+
+  function library(): Record<string, Handler> {
+    return {
+      'GET /posters': () => json(POSTERS),
+      'GET /trailers': () => json(TRAILERS),
+    };
+  }
+
+  const optionsOf = (selector: string) =>
+    wrapper.get(selector).findAll('option').map((o) => o.text());
+  const valueOf = (selector: string) =>
+    (wrapper.get(selector).element as HTMLSelectElement).value;
+
+  it('hides the pinned section while the mode is pool', async () => {
+    await open(library());
+    expect(valueOf('[data-test="content-mode"]')).toBe('pool');
+    expect(wrapper.find('[data-test="pinned-type"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="pinned-id"]').exists()).toBe(false);
+  });
+
+  it('lists the active items and saves the pinned choice', async () => {
+    const calls = await open({
+      ...library(),
+      'PATCH /settings': (call) => json({ ...settings(), ...(call.body as object) }),
+    });
+    await wrapper.get('[data-test="content-mode"]').setValue('pinned');
+    await flushPromises();
+    expect(optionsOf('[data-test="pinned-type"]')).toEqual(['— choose —', 'Poster', 'Trailer']);
+
+    await wrapper.get('[data-test="pinned-type"]').setValue('poster');
+    // Only the active poster is listed, under its banner text.
+    expect(optionsOf('[data-test="pinned-id"]')).toEqual(['— select —', 'Dune']);
+
+    await wrapper.get('[data-test="pinned-id"]').setValue('1');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    const patch = calls.find((c) => c.method === 'PATCH');
+    expect(patch?.body).toEqual({
+      default_content_mode: 'pinned',
+      default_pinned_type: 'poster',
+      default_pinned_id: 1,
+    });
+  });
+
+  it('switches the item list with the type, and resets the chosen item', async () => {
+    await open(library());
+    await wrapper.get('[data-test="content-mode"]').setValue('pinned');
+    await wrapper.get('[data-test="pinned-type"]').setValue('poster');
+    await wrapper.get('[data-test="pinned-id"]').setValue('1');
+    expect(valueOf('[data-test="pinned-id"]')).toBe('1');
+
+    // Items are numbered per type, so the choice goes with the type change.
+    await wrapper.get('[data-test="pinned-type"]').setValue('trailer');
+    expect(optionsOf('[data-test="pinned-id"]')).toEqual(['— select —', 'Alien']);
+    expect(valueOf('[data-test="pinned-id"]')).toBe('');
+  });
+
+  it('names a saved item that is no longer active instead of showing nothing', async () => {
+    await open(
+      library(),
+      settings({ default_content_mode: 'pinned', default_pinned_type: 'poster', default_pinned_id: 2 }),
+    );
+    expect(optionsOf('[data-test="pinned-id"]')).toEqual(['— select —', 'Dune', 'blank.jpg (inactive)']);
+    expect(valueOf('[data-test="pinned-id"]')).toBe('2');
+  });
+
+  it('names a saved item that was deleted', async () => {
+    await open(
+      library(),
+      settings({ default_content_mode: 'pinned', default_pinned_type: 'trailer', default_pinned_id: 99 }),
+    );
+    expect(optionsOf('[data-test="pinned-id"]')).toEqual(['— select —', 'Alien', '#99 (removed)']);
+  });
+
+  it('refuses to save a pinned mode without a choice', async () => {
+    const calls = await open({
+      ...library(),
+      'PATCH /settings': () => json(settings()),
+    });
+    await wrapper.get('[data-test="content-mode"]').setValue('pinned');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    const typeField = wrapper.get('[data-test="pinned-type"]').element.parentElement?.textContent ?? '';
+    expect(typeField).toContain('Pick what to pin');
+    const itemField = wrapper.get('[data-test="pinned-id"]').element.parentElement?.textContent ?? '';
+    expect(itemField).toContain('Pick the item to pin');
   });
 });

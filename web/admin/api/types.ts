@@ -98,6 +98,43 @@ export interface Activity {
   thumb_url: string | null;
 }
 
+/**
+ * One row of `GET /posters` (#12). A title is `null` — use the default banner
+ * rotation from the settings — or text, where `""` means deliberately blank.
+ * `PATCH /posters/{id}` tells the two apart: send `null` for the default, `""`
+ * for blank, and leave the key out to keep it.
+ */
+export interface Poster {
+  id: number;
+  filename: string;
+  url: string;
+  title_above: string | null;
+  title_below: string | null;
+  sort_order: number;
+  active: boolean;
+  created_at: string;
+}
+
+/** The download states a trailer moves through; `null` (just added or cleared) counts as pending. */
+export type TrailerCacheStatus = 'pending' | 'downloading' | 'ready' | 'error';
+
+/** One row of `GET /trailers` (#12). */
+export interface Trailer {
+  id: number;
+  youtube_id: string;
+  title: string;
+  active: boolean;
+  created_at: string;
+  /** Null until the downloader stamps it: treat as pending. */
+  cache_status: TrailerCacheStatus | null;
+  /** `/videos/...` once cached, null otherwise. */
+  cached_url: string | null;
+  /** The local copy when ready, YouTube's thumbnail host otherwise. */
+  thumb_url: string;
+  download_attempts: number;
+  last_error: string | null;
+}
+
 /** `GET /dashboard/summary` (#6), the legacy fields. */
 export interface DashboardSummary {
   posters_active: number;

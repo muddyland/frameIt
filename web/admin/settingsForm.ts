@@ -26,6 +26,12 @@ export interface SettingsForm {
   titleBelow: string;
   titleAboveOptions: string;
   titleBelowOptions: string;
+  /** What new frames do by default: cycle the pool, or show one pinned item. */
+  contentMode: 'pool' | 'pinned';
+  /** The kind of item to pin; `''` means none (the server stores null and answers "" for both). */
+  pinnedType: string;
+  /** The item to pin; empty means none. */
+  pinnedId: Num;
   poolOrder: 'random' | 'sequential';
   /** Whether a custom trailer weight is set; off means "proportional to the library". */
   customWeight: boolean;
@@ -62,6 +68,9 @@ export function formFrom(s: Settings): SettingsForm {
     titleBelow: s.default_title_below,
     titleAboveOptions: s.default_title_above_options,
     titleBelowOptions: s.default_title_below_options,
+    contentMode: s.default_content_mode,
+    pinnedType: s.default_pinned_type,
+    pinnedId: s.default_pinned_id === null ? '' : String(s.default_pinned_id),
     poolOrder: s.pool_order,
     customWeight: s.trailer_weight_percent !== null,
     weight: s.trailer_weight_percent === null ? '30' : String(s.trailer_weight_percent),
@@ -102,6 +111,15 @@ export function validateForm(f: SettingsForm): SettingsErrors {
 
   if (!ROTATIONS.includes(Number(f.rotation)))
     errors.rotation = 'Pick a rotation.';
+
+  // The pinned defaults only have to make sense in pinned mode; the server
+  // validates each field on its own either way.
+  if (f.contentMode === 'pinned') {
+    if (f.pinnedType !== 'poster' && f.pinnedType !== 'trailer')
+      errors.pinnedType = 'Pick what to pin: a poster or a trailer.';
+    const pinnedId = wholeNumber(f.pinnedId);
+    if (Number.isNaN(pinnedId) || pinnedId < 1) errors.pinnedId = 'Pick the item to pin.';
+  }
 
   for (const [key, value] of [
     ['titleAbove', f.titleAbove],
@@ -162,6 +180,19 @@ export function changesFrom(f: SettingsForm, before: Settings): Record<string, u
 
   const rotation = Number(f.rotation);
   if (ROTATIONS.includes(rotation)) put('default_rotation', rotation, before.default_rotation);
+
+  put('default_content_mode', f.contentMode, before.default_content_mode);
+  // The pinned pair is hidden in pool mode, so half-made edits to it there
+  // must not replace the saved item.
+  if (f.contentMode === 'pinned') {
+    // `''` is the server's own answer for "none", so it compares and sends as is.
+    put('default_pinned_type', f.pinnedType, before.default_pinned_type);
+
+    const pinnedIdText = trimmed(f.pinnedId);
+    const pinnedId = pinnedIdText === '' ? null : wholeNumber(pinnedIdText);
+    if (pinnedId === null || !Number.isNaN(pinnedId))
+      put('default_pinned_id', pinnedId, before.default_pinned_id);
+  }
 
   // The server stores empty text as NULL and answers "" for both, so treat
   // the two as the same value: a whitespace-only edit of an empty field is no

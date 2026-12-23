@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
 
 import { api } from '../api/client';
@@ -13,8 +13,10 @@ import UiField from '../components/ui/UiField.vue';
 import UiModal from '../components/ui/UiModal.vue';
 import UiToggle from '../components/ui/UiToggle.vue';
 import { useConfirmStore } from '../stores/confirm';
+import { usePostersStore } from '../stores/posters';
 import { useSessionStore } from '../stores/session';
 import { useToastStore } from '../stores/toasts';
+import { useTrailersStore } from '../stores/trailers';
 
 const ROTATIONS = [
   { value: '0', label: '0° — Landscape (normal)' },
@@ -26,6 +28,14 @@ const ROTATIONS = [
 const confirm = useConfirmStore();
 const session = useSessionStore();
 const toasts = useToastStore();
+const posters = usePostersStore();
+const trailers = useTrailersStore();
+
+// The pinned item picker lists the active items of the chosen type, as the
+// legacy page did. Both lists load once with the page; they are small, and
+// the picker must be ready when the mode is switched.
+void posters.load();
+void trailers.refresh().catch(() => {});
 
 /** What GET /settings last answered; the PATCH is built against it. */
 const loaded = ref(false);
@@ -38,6 +48,9 @@ const form = ref<SettingsForm>({
   titleBelow: '',
   titleAboveOptions: '',
   titleBelowOptions: '',
+  contentMode: 'pool',
+  pinnedType: '',
+  pinnedId: '',
   poolOrder: 'random',
   customWeight: false,
   weight: '30',
@@ -47,6 +60,53 @@ const form = ref<SettingsForm>({
 });
 const errors = ref<SettingsErrors>({});
 const saving = ref(false);
+
+/** The list behind the chosen type; null while it isn't loaded. */
+const pinnedLibrary = computed(() => {
+  if (form.value.pinnedType === 'trailer') {
+    return (
+      trailers.trailers?.map((t) => ({ id: String(t.id), label: t.title, active: t.active })) ?? null
+    );
+  }
+  if (form.value.pinnedType === 'poster') {
+    return (
+      posters.posters?.map((p) => ({
+        id: String(p.id),
+        label: p.title_above || p.filename,
+        active: p.active,
+      })) ?? null
+    );
+  }
+  return null;
+});
+
+const pinnedChoices = computed(() => {
+  const all = pinnedLibrary.value;
+  if (!all) return [];
+  const choices = all.filter((c) => c.active);
+  // The saved item may have been deactivated or deleted since. Name that
+  // rather than showing an empty select over a value that is still set.
+  const chosen = String(form.value.pinnedId);
+  if (chosen !== '' && !choices.some((c) => c.id === chosen)) {
+    const item = all.find((c) => c.id === chosen);
+    choices.push({
+      id: chosen,
+      label: item ? `${item.label} (inactive)` : `#${chosen} (removed)`,
+      active: false,
+    });
+  }
+  return choices;
+});
+
+const pinnedHint = computed(() => {
+  const error = form.value.pinnedType === 'trailer' ? trailers.error : posters.error;
+  return error ? `Couldn't load the list: ${error}` : 'Only active items are listed.';
+});
+
+/** Items are numbered per type, so a type change resets the chosen item. */
+function onPinnedTypeChange() {
+  form.value.pinnedId = '';
+}
 
 // Once a field has failed, keep revalidating as the user types so the error
 // goes away when it is fixed, instead of waiting for the next save.
@@ -318,6 +378,80 @@ const passwordOpen = ref(false);
             </select>
           </template>
         </UiField>
+        <UiField
+          label="Default content mode"
+          hint="What new frames show when they cycle content."
+        >
+          <template #default="{ id, describedby }">
+            <select
+              :id="id"
+              v-model="form.contentMode"
+              class="input"
+              :aria-describedby="describedby"
+              data-test="content-mode"
+            >
+              <option value="pool">
+                Pool — cycle through all active content
+              </option>
+              <option value="pinned">
+                Pinned — show one specific item
+              </option>
+            </select>
+          </template>
+        </UiField>
+        <template v-if="form.contentMode === 'pinned'">
+          <UiField
+            label="Pinned type"
+            :error="errors.pinnedType"
+          >
+            <template #default="{ id, describedby }">
+              <select
+                :id="id"
+                v-model="form.pinnedType"
+                class="input"
+                :aria-describedby="describedby"
+                data-test="pinned-type"
+                @change="onPinnedTypeChange"
+              >
+                <option value="">
+                  — choose —
+                </option>
+                <option value="poster">
+                  Poster
+                </option>
+                <option value="trailer">
+                  Trailer
+                </option>
+              </select>
+            </template>
+          </UiField>
+          <UiField
+            label="Pinned item"
+            :hint="pinnedHint"
+            :error="errors.pinnedId"
+          >
+            <template #default="{ id, describedby }">
+              <select
+                :id="id"
+                v-model="form.pinnedId"
+                class="input"
+                :aria-describedby="describedby"
+                data-test="pinned-id"
+              >
+                <option value="">
+                  — select —
+                </option>
+                <option
+                  v-for="c in pinnedChoices"
+                  :key="c.id"
+                  :value="c.id"
+                >
+                  {{ c.label }}
+                </option>
+              </select>
+            </template>
+          </UiField>
+        </template>
         <UiField
           v-model="form.titleAbove"
           label="Single title above poster"
