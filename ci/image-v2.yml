@@ -1,6 +1,6 @@
-# FrameIT v2: the cross build in Dockerfile.v2, smoke-tested before it is
-# pushed as $CI_REGISTRY_IMAGE:v2-<ref slug>. The legacy :<branch> image from
-# the `build` job is untouched until cutover (#16).
+# FrameIT v2: the cross build in Dockerfile.v2 for amd64 and arm64,
+# smoke-tested before it is pushed as $CI_REGISTRY_IMAGE:v2-<ref slug>. The
+# legacy :<branch> image from the `build` job is untouched until cutover (#16).
 #
 # Package sources are passed to the build only when the group sets them
 # (CARGO_SPARSE_MIRROR, NPM_CONFIG_REGISTRY, PIP_INDEX_URL); unset, the public
@@ -22,6 +22,7 @@
     GIT_DEPTH: "0"
     # v2 runs on Python 3.14 (yt-dlp only); the legacy build keeps 3.12.
     V2_DHI_PYTHON_TAG: "3.14-debian13"
+    PLATFORMS: linux/amd64
   before_script:
     - until docker info >/dev/null 2>&1; do sleep 1; done
     - docker version --format 'client {{.Client.Version}} server {{.Server.Version}}'
@@ -46,9 +47,12 @@
         echo "USE_DHI=true: runtime image on $dhi"
         set -- "$@" --build-arg PYTHON_BUILDER_IMAGE="$dhi-dev" --build-arg PYTHON_RUNTIME_IMAGE="$dhi"
       fi
-      # --provenance/--sbom off: Docker 29 would otherwise push an OCI index,
-      # which the GitLab registry rejects with "blob unknown to registry".
-      docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+      # --provenance/--sbom off: Docker 29 would otherwise add attestation
+      # manifests to the index it pushes, and the GitLab registry rejected that
+      # with "blob unknown to registry".
+      # More than one platform needs the daemon's containerd image store, the
+      # default since Docker 29.
+      docker buildx build --platform "$PLATFORMS" --provenance=false --sbom=false \
         -f Dockerfile.v2 "$@" --tag "$IMAGE" .
 
 build:image:v2:
@@ -65,6 +69,7 @@ build:image:v2:
           - rust-toolchain.toml
           - Dockerfile.v2
           - Dockerfile.v2.dockerignore
+          - ci/cross_libs.py
           - ci/image-v2.yml
           - ci/smoke_v2.py
           - ci/ytdlp-requirements.txt
@@ -72,7 +77,8 @@ build:image:v2:
         compare_to: refs/heads/main
   variables:
     IMAGE: $CI_REGISTRY_IMAGE:v2-$CI_COMMIT_REF_SLUG
-    # The throwaway container that runs the ARM agents under qemu-user.
+    PLATFORMS: linux/amd64,linux/arm64
+    # The throwaway container that runs the ARM binaries under qemu-user.
     QEMU_IMAGE: debian:trixie-slim
   script:
     - !reference [.v2_image_build, script]
@@ -127,12 +133,49 @@ build:image:v2:
           [ "$out" = "$EXPECT" ] || { echo "expected $EXPECT"; exit 1; }
         done
       '
+
+    # ── Smoke test 3: the arm64 image ──
+    - |
+      set -eu
+      # Its whole file system goes into the qemu container and is run there
+      # under chroot, so the loader sees the image's libraries and no others.
+      # The container itself is only created, never started.
+      test "$(docker image inspect --platform linux/arm64 --format '{{.Architecture}} {{.Config.User}}' "$IMAGE")" = "arm64 10001:10001"
+      docker create --platform linux/arm64 --name arm64 "$IMAGE" >/dev/null
+      docker exec qemu mkdir /arm64
+      docker export arm64 | docker exec -i qemu tar -xf - -C /arm64
+      docker rm -fv arm64 >/dev/null
+      docker exec -e SHA="$CI_COMMIT_SHORT_SHA" qemu sh -euc '
+        cp "$(command -v qemu-aarch64)" /arm64/qemu
+        in_image() {
+          chroot --userspec=10001:10001 /arm64 /qemu -E HOME=/tmp -E PYTHONPATH=/opt/pydeps "$@"
+        }
+        for f in app/frameit-server usr/bin/ffmpeg usr/bin/ffprobe usr/local/bin/deno; do
+          info=$(file -b "/arm64/$f")
+          case "$info" in *"ARM aarch64"*) ;; *) echo "$f: expected ARM aarch64, got: $info"; exit 1;; esac
+        done
+        out=$(in_image /app/frameit-server version)
+        echo "server: $out"
+        case "$out" in *"+$SHA"*) ;; *) echo "expected +$SHA"; exit 1;; esac
+        in_image /usr/bin/ffmpeg -hide_banner -version
+        in_image /usr/bin/ffprobe -hide_banner -version
+        in_image /usr/local/bin/deno --version
+        python=$(head -n 1 /arm64/usr/local/bin/yt-dlp | cut -c 3-)
+        out=$(in_image "$python" /usr/local/bin/yt-dlp --version)
+        echo "yt-dlp $out"
+      '
       docker rm -fv qemu >/dev/null
 
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
     - docker push "$IMAGE"
+    - |
+      set -eu
+      docker buildx imagetools inspect "$IMAGE" | tee manifest.txt
+      for p in linux/amd64 linux/arm64; do
+        grep -Eq "Platform: +$p\$" manifest.txt || { echo "$p is not in the pushed manifest"; exit 1; }
+      done
   after_script:
-    - docker rm -fv smoke qemu >/dev/null 2>&1 || true
+    - docker rm -fv smoke arm64 qemu >/dev/null 2>&1 || true
 
 # yt-dlp is unpinned because YouTube breaks old versions, so a new one can also
 # break the image. This builds the image with today's yt-dlp (the job's Docker

@@ -40,7 +40,7 @@ try:
 except urllib.error.HTTPError as e:
     assert e.code == 404, e.code
 
-# The bundled amd64 agent (the image is amd64, so it runs here without qemu)
+# The bundled amd64 agent (this is the amd64 image, so it runs without qemu)
 # prints exactly the VERSION the server publishes: Dockerfile.v2 writes that
 # file from the same crate version and agent sha the binary is built with.
 AGENT_DIR = "/app/agent-bin"
