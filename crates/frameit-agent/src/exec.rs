@@ -29,7 +29,9 @@
 //!   it mid-upgrade is worse than waiting (Contract 1). A hung apt keeps the
 //!   apt slot until the Pi reboots;
 //! - when the agent itself exits, nothing here signals what is still running,
-//!   apt included. That is up to its systemd unit (`KillMode`).
+//!   apt included. That is up to its systemd unit (`KillMode`). `agent.update`
+//!   and `system.service_restart` of `frameit-agent` refuse to end the process
+//!   while apt runs; a crash or a `systemctl restart` by hand is not covered.
 //!
 //! [`Exec::fake`] swaps the process runner for a recorder, so method tests
 //! assert the exact argv, stdin and environment without running anything.

@@ -590,6 +590,9 @@ async fn every_method_answers() {
         pi.log.argvs().iter().any(|a| *a == restart_self)
     })
     .await;
+    // The process is about to go: apt must not start in it any more.
+    let r = s.call("apt.upgrade", json!({})).await;
+    assert_eq!(r["error"]["code"], "busy");
 
     // Reboot: the response first, then sudo reboot after the delay.
     let r = s.call("system.reboot", json!({})).await;
