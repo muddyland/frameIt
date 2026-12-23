@@ -54,6 +54,9 @@ export const usePostersStore = defineStore('posters', () => {
   /** Reorders are numbered as they are sent; the newest that succeeded sets serverOrder. */
   let sent = 0;
   let saved = 0;
+  /** Reorders in flight, and whether any two of them have overlapped since there were none. */
+  let inFlight = 0;
+  let overlapped = false;
 
   /** Loads the library. Sets `error` and resolves; the view shows the banner. */
   async function load() {
@@ -160,6 +163,15 @@ export const usePostersStore = defineStore('posters', () => {
     if (order) sortBy(order);
   }
 
+  /** Counts a reorder as answered. True when it was the last of a batch that overlapped. */
+  function settled(): boolean {
+    inFlight -= 1;
+    if (inFlight > 0) return false;
+    const reload = overlapped;
+    overlapped = false;
+    return reload;
+  }
+
   /** Sends the current local order to `POST /posters/reorder`. Throws on failure; the list then holds the server's order. */
   async function commitOrder() {
     const list = posters.value;
@@ -168,6 +180,8 @@ export const usePostersStore = defineStore('posters', () => {
     if (ids.join(',') === (pending ?? serverOrder).join(',')) return;
     const n = ++sent;
     pending = ids;
+    if (inFlight > 0) overlapped = true;
+    inFlight += 1;
     try {
       await api.post('/posters/reorder', { ids });
       // A load in flight would answer with the old order.
@@ -178,7 +192,10 @@ export const usePostersStore = defineStore('posters', () => {
         serverOrder = ids;
       }
       if (pending === ids) pending = null;
+      // Overlapping reorders may land in any order: ask the server which one won.
+      if (settled()) await load();
     } catch (e) {
+      settled();
       // Restore before reloading: the reload can fail too.
       if (pending === ids) {
         pending = null;

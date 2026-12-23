@@ -669,3 +669,173 @@ function reorderServer() {
     },
   };
 }
+
+describe('posters store: overlapping reorders (#40)', () => {
+  /** Reorders land on the fake server only when the test says so. */
+  function manual() {
+    let order = [1, 2, 3];
+    let failLoad = false;
+    const byId = new Map(POSTERS.map((p) => [p.id, p]));
+    const posts: Array<{ land: () => void; fail: () => void }> = [];
+    serve({
+      'GET /posters': () => (failLoad ? json({ detail: 'down' }, 500) : json(order.map((id) => byId.get(id)!))),
+      'POST /posters/reorder': (call) => {
+        const ids = (call.body as { ids: number[] }).ids;
+        return new Promise<Response>((resolve) =>
+          posts.push({
+            land: () => {
+              order = ids;
+              resolve(json({ ok: true }));
+            },
+            fail: () => resolve(json({ detail: 'nope' }, 500)),
+          }),
+        );
+      },
+    });
+    return { posts, order: () => order, failLoads: () => { failLoad = true; } };
+  }
+
+  /** Two reorders in flight: [3,1,2], then [1,3,2]. */
+  async function two() {
+    const server = manual();
+    const store = usePostersStore();
+    await store.load();
+    store.previewMove(3, 0);
+    const first = store.commitOrder();
+    store.previewMove(1, 0);
+    const second = store.commitOrder();
+    await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+    const grid = () => store.posters?.map((p) => p.id);
+    return { server, store, first, second, grid };
+  }
+
+  it('reloads when the newer reorder fails and the older one lands last (T1)', async () => {
+    // The second POST answers 500 and its reload shows [1,2,3]; then the
+    // first lands. The server holds [3,1,2], so the grid must reload once
+    // the batch settles instead of keeping [1,2,3].
+    const { server, first, second, grid } = await two();
+    server.posts[1].fail();
+    await expect(second).rejects.toThrow('nope');
+    server.posts[0].land();
+    await first;
+    expect(grid()).toEqual([3, 1, 2]);
+    expect(server.order()).toEqual([3, 1, 2]);
+  });
+
+  it('reloads when the server ends on the older of two overlapping reorders (T2)', async () => {
+    // The newer order lands first, the older one after: the server ends on
+    // [3,1,2] while the grid would keep the newer [1,3,2].
+    const { server, first, second, grid } = await two();
+    server.posts[1].land();
+    await second;
+    server.posts[0].land();
+    await first;
+    expect(grid()).toEqual([3, 1, 2]);
+    expect(server.order()).toEqual([3, 1, 2]);
+  });
+
+  it('keeps the order being saved when an older reorder fails (T3)', async () => {
+    // Guards the `pending === ids` condition in the catch: the failed older
+    // POST must not drop the newer order being saved.
+    const { server, first, second, grid } = await two();
+    server.posts[0].fail();
+    await expect(first).rejects.toThrow('nope');
+    expect(grid()).toEqual([1, 3, 2]);
+    server.posts[1].land();
+    await second;
+    expect(grid()).toEqual([1, 3, 2]);
+  });
+
+  it('keeps the order being saved across a load after the older reorder lands (T4)', async () => {
+    // Guards `if (pending === ids) pending = null`: the older POST's answer
+    // must not clear the newer order still being saved, or a load would
+    // bring the server's older order back into the grid.
+    const { server, store, first, second, grid } = await two();
+    server.posts[0].land();
+    await first;
+    await store.load();
+    expect(grid()).toEqual([1, 3, 2]);
+    server.posts[1].land();
+    await second;
+    expect(grid()).toEqual([1, 3, 2]);
+  });
+
+  it('cancels a preview back to the order being saved while reorders are in flight (T5)', async () => {
+    // Guards `cancelOrder` using `pending ?? serverOrder`: with both POSTs
+    // in flight the grid goes back to the order being saved, [1,3,2], not
+    // the server's older [1,2,3].
+    const { store, grid } = await two();
+    store.previewMove(2, 0);
+    store.cancelOrder();
+    expect(grid()).toEqual([1, 3, 2]);
+  });
+
+  it('keeps the saved order when a cancel follows a failed reload of overlapping reorders (T6)', async () => {
+    // Guards the `n > saved` condition: the older answer must not overwrite
+    // serverOrder, so a later cancelOrder still sorts by [1,3,2] even when
+    // the settle reload fails.
+    const { server, store, first, second, grid } = await two();
+    server.failLoads();
+    server.posts[1].land();
+    await second;
+    server.posts[0].land();
+    await first;
+    store.previewMove(2, 0);
+    store.cancelOrder();
+    expect(grid()).toEqual([1, 3, 2]);
+  });
+
+  it('reloads when the older reorder answers first but the server applied both (T7)', async () => {
+    // As T2, but the older POST answers before the newer one, and applying
+    // the orders on the server is separate from answering them. The grid
+    // must end on the server's order, [3,1,2].
+    let order = [1, 2, 3];
+    const byId = new Map(POSTERS.map((p) => [p.id, p]));
+    const posts: Array<{ apply: () => void; answer: () => void }> = [];
+    serve({
+      'GET /posters': () => json(order.map((id) => byId.get(id)!)),
+      'POST /posters/reorder': (call) => {
+        const ids = (call.body as { ids: number[] }).ids;
+        return new Promise<Response>((resolve) =>
+          posts.push({
+            apply: () => {
+              order = ids;
+            },
+            answer: () => resolve(json({ ok: true })),
+          }),
+        );
+      },
+    });
+    const store = usePostersStore();
+    await store.load();
+    store.previewMove(3, 0);
+    const first = store.commitOrder();
+    store.previewMove(1, 0);
+    const second = store.commitOrder();
+    await vi.waitFor(() => expect(posts).toHaveLength(2));
+    // Apply the newer order, then the older: the server ends on [3,1,2].
+    posts[1].apply();
+    posts[0].apply();
+    // Answer the older POST first, then the newer.
+    posts[0].answer();
+    await first;
+    posts[1].answer();
+    await second;
+    expect(store.posters?.map((p) => p.id)).toEqual([3, 1, 2]);
+  });
+
+  it('sends no extra load for a lone reorder (T8)', async () => {
+    // A reorder with nothing else in flight settles with no reload: the one
+    // GET /posters is the test's own load.
+    const calls = serve({
+      'GET /posters': () => json(POSTERS),
+      'POST /posters/reorder': () => json({ ok: true }),
+    });
+    const store = usePostersStore();
+    await store.load();
+    store.previewMove(3, 0);
+    await store.commitOrder();
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/posters/reorder')).toHaveLength(1);
+    expect(calls.filter((c) => c.method === 'GET' && c.path === '/posters')).toHaveLength(1);
+  });
+});
