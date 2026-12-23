@@ -358,8 +358,18 @@ mod tests {
 
             crate::methods::restart_self(&c, done.apt.unwrap()).await;
             assert_eq!(log.take().len(), 1, "only systemctl ran");
-            let busy = call(&c, apt, None).await;
-            assert_eq!(busy.result.unwrap_err().code, ErrorCode::Busy);
+            // No apt is running, so the reason has to name the restart.
+            let update = Call::parse(
+                "agent.update",
+                json!({"version": "2.0.1", "url": "/agent", "sha256": "0".repeat(64), "size": 1}),
+            )
+            .unwrap();
+            for again in [apt, update, restart_call("frameit-agent")] {
+                let method = again.method();
+                let e = call(&c, again, None).await.result.unwrap_err();
+                assert_eq!(e.code, ErrorCode::Busy, "{method}");
+                assert!(e.message.contains("restarting"), "{method}: {}", e.message);
+            }
             assert!(log.take().is_empty());
         }
     }

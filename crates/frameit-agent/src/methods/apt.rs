@@ -10,7 +10,7 @@ use std::sync::Arc;
 use frameit_proto::{AptResult, ErrorBody};
 use tokio::sync::mpsc;
 
-use super::{Ctx, busy};
+use super::{APT_SLOT_HELD, Ctx, busy};
 use crate::exec::{APT_GET, Cmd};
 
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +53,7 @@ pub async fn run(
     lines: Option<mpsc::Sender<String>>,
 ) -> Result<AptResult, ErrorBody> {
     let Some(_slot) = ctx.try_apt() else {
-        return Err(busy("another apt command is running"));
+        return Err(busy(APT_SLOT_HELD));
     };
     run_claimed(ctx, op, lines).await
 }

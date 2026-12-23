@@ -423,7 +423,7 @@ impl Agent {
                 return Some(Response::failure(
                     id,
                     ErrorCode::Busy,
-                    "another apt command is running",
+                    methods::APT_SLOT_HELD,
                 ));
             };
             let op = if method == Method::AptUpdate {

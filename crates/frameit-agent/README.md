@@ -76,5 +76,6 @@ to finish, then SIGKILL. apt is the exception: it has no timeout and the agent
 never signals it. Until it exits, further `apt.*` and `agent.update` requests
 are answered `busy`, and so is `system.service_restart` of `frameit-agent`:
 systemd would stop apt along with the agent. Restarting `frameit-ui` stays
-allowed. A crash of the agent, or a `systemctl restart frameit-agent` by hand,
-is not guarded.
+allowed. After an agent restart that failed or timed out, the same requests stay
+`busy` until the agent process is restarted or the Pi reboots. A crash of the
+agent, or a `systemctl restart frameit-agent` by hand, is not guarded.

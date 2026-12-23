@@ -610,6 +610,8 @@ async fn every_method_answers() {
     // The process is about to go: apt must not start in it any more.
     let r = s.call("apt.upgrade", json!({})).await;
     assert_eq!(r["error"]["code"], "busy");
+    let reason = r["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("restarting"), "{reason}");
 
     // Reboot: the response first, then sudo reboot after the delay.
     let r = s.call("system.reboot", json!({})).await;
