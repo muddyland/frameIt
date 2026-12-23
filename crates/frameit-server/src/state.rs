@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 
 use crate::assets::AssetSource;
 use crate::config::Config;
@@ -38,6 +38,8 @@ pub struct Inner {
     pub hub: AgentHub,
     pub releases: Releases,
     pub downloads: Downloads,
+    /// Held while a now-playing update is stored (see `now_playing.rs`).
+    pub now_playing: Arc<Mutex<()>>,
 }
 
 impl std::ops::Deref for AppState {
@@ -78,6 +80,7 @@ impl AppState {
             hub,
             releases,
             downloads,
+            now_playing: Arc::default(),
         })))
     }
 }

@@ -12,7 +12,7 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
-use common::{Client, Resp, TestServer};
+use common::{Client, Resp, TestServer, multipart};
 use frameit_server::media::is_poster_name;
 use serde_json::{Value, json};
 
@@ -20,24 +20,6 @@ const JPEG: &[u8] = b"\xff\xd8\xff\xe0\x00\x10JFIF fake jpeg";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n fake png";
 const WEBP: &[u8] = b"RIFF\x00\x00\x00\x00WEBPVP8 fake";
 const GIF: &[u8] = b"GIF89a fake gif image";
-
-/// A multipart body; a part with a file name is a file.
-fn multipart(parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
-    let mut b = Vec::new();
-    for (name, filename, data) in parts {
-        b.extend_from_slice(b"--XX\r\nContent-Disposition: form-data; name=\"");
-        b.extend_from_slice(name.as_bytes());
-        b.push(b'"');
-        if let Some(f) = filename {
-            b.extend_from_slice(format!("; filename=\"{f}\"").as_bytes());
-        }
-        b.extend_from_slice(b"\r\n\r\n");
-        b.extend_from_slice(data);
-        b.extend_from_slice(b"\r\n");
-    }
-    b.extend_from_slice(b"--XX--\r\n");
-    b
-}
 
 async fn post_body(admin: &Client<'_>, body: Vec<u8>) -> Resp {
     let req = Request::builder()

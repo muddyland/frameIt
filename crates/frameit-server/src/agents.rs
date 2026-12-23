@@ -22,6 +22,7 @@ use subtle::ConstantTimeEq;
 
 use crate::auth::{Admin, bearer};
 use crate::error::{ApiError, ApiPath, ApiResult, OptionalJson};
+use crate::frames;
 use crate::hub::{AgentStream, HubError, MAX_MESSAGE, Peer, StreamEvent};
 use crate::net::{ClientIp, base_url};
 use crate::session::credential_hash;
@@ -144,13 +145,7 @@ pub async fn relay(
     } else {
         Some(Call::parse(&method, params)?)
     };
-    let frame: Option<i64> = sqlx::query_scalar("SELECT id FROM frame WHERE id = ?")
-        .bind(frame_id)
-        .fetch_optional(&state.db.read)
-        .await?;
-    if frame.is_none() {
-        return Err(ApiError::not_found("frame not found"));
-    }
+    frames::require(&state, frame_id).await?;
     let call = match call {
         Some(c) => c,
         None => bundled_update(&state, frame_id)?,

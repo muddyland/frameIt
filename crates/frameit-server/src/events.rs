@@ -43,20 +43,21 @@ pub enum KioskCommand {
 
 /// Cheap to clone; every clone is the same bus.
 #[derive(Clone)]
-pub struct EventBus(Arc<Inner>);
+pub struct EventBus(Arc<Mutex<Channels>>);
 
-struct Inner {
-    global: broadcast::Sender<Event>,
+struct Channels {
+    /// `None` once the bus is closed.
+    global: Option<broadcast::Sender<Event>>,
     /// Only frames somebody has subscribed to.
-    frames: Mutex<HashMap<i64, broadcast::Sender<Event>>>,
+    frames: HashMap<i64, broadcast::Sender<Event>>,
 }
 
 impl Default for EventBus {
     fn default() -> Self {
-        Self(Arc::new(Inner {
-            global: broadcast::channel(CAPACITY).0,
-            frames: Mutex::default(),
-        }))
+        Self(Arc::new(Mutex::new(Channels {
+            global: Some(broadcast::channel(CAPACITY).0),
+            frames: HashMap::new(),
+        })))
     }
 }
 
@@ -64,38 +65,59 @@ impl EventBus {
     /// Sends `event` to one frame's subscribers, or to every frame's with
     /// `None`.
     pub fn publish(&self, frame_id: Option<i64>, event: Event) {
+        let mut channels = self.channels();
         let Some(id) = frame_id else {
-            let _ = self.0.global.send(event);
+            if let Some(tx) = &channels.global {
+                let _ = tx.send(event);
+            }
             return;
         };
-        let mut frames = self.frames();
         // `send` fails only when the last subscriber has gone.
-        if let Some(tx) = frames.get(&id)
+        if let Some(tx) = channels.frames.get(&id)
             && tx.send(event).is_err()
         {
-            frames.remove(&id);
+            channels.frames.remove(&id);
         }
     }
 
     /// Events for `frame_id` published from now on, global ones included.
     pub fn subscribe(&self, frame_id: i64) -> Subscription {
-        let own = self
-            .frames()
-            .entry(frame_id)
-            .or_insert_with(|| broadcast::channel(CAPACITY).0)
-            .subscribe();
+        let mut channels = self.channels();
+        let new = || broadcast::channel(CAPACITY).0;
+        let (own, global) = match channels.global.as_ref().map(|g| g.subscribe()) {
+            Some(global) => {
+                let own = channels.frames.entry(frame_id).or_insert_with(new);
+                (own.subscribe(), global)
+            }
+            // Closed: the senders are dropped right here, so the first `recv`
+            // says so.
+            None => (new().subscribe(), new().subscribe()),
+        };
         Subscription {
             frame_id,
             own,
-            global: self.0.global.subscribe(),
+            global,
             lagged: false,
         }
     }
 
-    fn frames(&self) -> MutexGuard<'_, HashMap<i64, broadcast::Sender<Event>>> {
-        // Every update is a single insert or remove, so a panic elsewhere
-        // can't have left the map half changed.
-        self.0.frames.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Ends every subscription to a frame, because the frame is gone.
+    pub fn close(&self, frame_id: i64) {
+        self.channels().frames.remove(&frame_id);
+    }
+
+    /// Ends every subscription, present and future. A kiosk's event stream
+    /// never ends by itself, and a graceful shutdown waits for open responses.
+    pub fn close_all(&self) {
+        let mut channels = self.channels();
+        channels.global = None;
+        channels.frames.clear();
+    }
+
+    fn channels(&self) -> MutexGuard<'_, Channels> {
+        // No update can panic halfway, so the map is whole even if a holder of
+        // the lock did.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -107,8 +129,8 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    /// The next event. `None` once the bus is gone (shutdown). Cancel-safe, so
-    /// it can sit in a `select!`.
+    /// The next event. `None` once the frame's channel or the bus is closed.
+    /// Cancel-safe, so it can sit in a `select!`.
     pub async fn recv(&mut self) -> Option<Event> {
         loop {
             let got = tokio::select! {
@@ -170,10 +192,26 @@ mod tests {
     async fn publishing_to_nobody_leaves_nothing_behind() {
         let bus = EventBus::default();
         bus.publish(Some(1), Event::Config);
-        assert!(bus.frames().is_empty());
+        assert!(bus.channels().frames.is_empty());
         drop(bus.subscribe(1));
         bus.publish(Some(1), Event::Config);
-        assert!(bus.frames().is_empty());
+        assert!(bus.channels().frames.is_empty());
+    }
+
+    #[tokio::test]
+    async fn closing_ends_subscriptions() {
+        let bus = EventBus::default();
+        let (mut one, mut two) = (bus.subscribe(1), bus.subscribe(2));
+        bus.close(1);
+        assert_eq!(one.recv().await, None);
+        bus.publish(Some(2), Event::Config);
+        assert_eq!(two.recv().await, Some(Event::Config), "frame 2 goes on");
+        bus.close_all();
+        assert_eq!(two.recv().await, None);
+        // A stream opened while the server is stopping ends at once.
+        assert_eq!(bus.subscribe(3).recv().await, None);
+        bus.publish(None, Event::Config);
+        assert!(bus.channels().frames.is_empty());
     }
 
     #[test]

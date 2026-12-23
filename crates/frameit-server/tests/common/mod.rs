@@ -26,6 +26,51 @@ pub fn assets() -> Memory {
         .with("kiosk/assets/kiosk-3c4d.css", "body{}")
 }
 
+/// A multipart body; a part with a file name is a file.
+pub fn multipart(parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (name, filename, data) in parts {
+        b.extend_from_slice(b"--XX\r\nContent-Disposition: form-data; name=\"");
+        b.extend_from_slice(name.as_bytes());
+        b.push(b'"');
+        if let Some(f) = filename {
+            b.extend_from_slice(format!("; filename=\"{f}\"").as_bytes());
+        }
+        b.extend_from_slice(b"\r\n\r\n");
+        b.extend_from_slice(data);
+        b.extend_from_slice(b"\r\n");
+    }
+    b.extend_from_slice(b"--XX--\r\n");
+    b
+}
+
+/// What both waiting for something to happen and a stuck test are bounded by.
+pub const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// An open `/api/kiosk/{id}/events` response.
+pub struct Events(Body);
+
+impl Events {
+    /// The next thing on the wire, as text. `None` when the server ended it.
+    pub async fn chunk(&mut self) -> Option<String> {
+        let frame = tokio::time::timeout(WAIT, self.0.frame())
+            .await
+            .expect("something on the event stream")?;
+        let data = frame.unwrap().into_data().unwrap();
+        Some(String::from_utf8(data.to_vec()).unwrap())
+    }
+
+    /// The next event's data.
+    pub async fn event(&mut self) -> Value {
+        let chunk = self.chunk().await.expect("the stream has ended");
+        let data = chunk
+            .strip_prefix("data: ")
+            .and_then(|c| c.strip_suffix("\n\n"))
+            .unwrap_or_else(|| panic!("not one event: {chunk:?}"));
+        serde_json::from_str(data).unwrap()
+    }
+}
+
 pub struct TestServer {
     pub state: AppState,
     pub app: Router,
@@ -125,6 +170,50 @@ impl TestServer {
     pub async fn get(&self, uri: &str) -> Resp {
         self.send(Request::get(uri).body(Body::empty()).unwrap())
             .await
+    }
+
+    /// Runs a statement without parameters.
+    pub async fn sql(&self, sql: &'static str) {
+        sqlx::query(sql)
+            .execute(&self.state.db.write)
+            .await
+            .unwrap();
+    }
+
+    pub async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql)
+            .fetch_one(&self.state.db.read)
+            .await
+            .unwrap()
+    }
+
+    pub async fn add_frame(&self, name: &str) -> i64 {
+        sqlx::query_scalar("INSERT INTO frame (name) VALUES (?) RETURNING id")
+            .bind(name)
+            .fetch_one(&self.state.db.write)
+            .await
+            .unwrap()
+    }
+
+    /// `/api/kiosk/{id}/{what}` with the frame's token, as its screen asks.
+    pub async fn kiosk(&self, id: i64, what: &str) -> Resp {
+        let token = self.state.keys.frame_token(id);
+        self.get(&format!("/api/kiosk/{id}/{what}?t={token}")).await
+    }
+
+    pub async fn events(&self, id: i64) -> Events {
+        let token = self.state.keys.frame_token(id);
+        let req = Request::get(format!("/api/kiosk/{id}/events?t={token}"));
+        let resp = self
+            .app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/event-stream");
+        assert_eq!(resp.headers()["x-accel-buffering"], "no");
+        Events(resp.into_body())
     }
 
     /// A browser-like client with no cookie yet.
