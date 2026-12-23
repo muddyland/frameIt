@@ -531,4 +531,40 @@ mod tests {
         }
         assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
     }
+
+    #[tokio::test]
+    async fn an_update_queued_on_a_dying_connection_skips_the_backoff() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (mut c, _log, dir) = methods::testing::ctx(|_| crate::exec::FakeReply::default());
+        Arc::get_mut(&mut c).unwrap().server = config::parse_server_url(&url).unwrap();
+        let paths = Paths::new(dir.path().join("etc"), dir.path().join("state"));
+        config::ensure_private_dir(&paths.state_dir).unwrap();
+        State {
+            agent_id: Uuid::new_v4(),
+            frame_id: 7,
+            secret: "A".repeat(43),
+            server_url: url,
+        }
+        .save(&paths.state_file())
+        .unwrap();
+        let opts = Options {
+            backoff_min: Duration::from_secs(60),
+            ..Options::default()
+        };
+        let agent = Agent::new(c, paths, crate::tls::client_config(None).unwrap(), opts);
+        let updated = Arc::clone(&agent.updated);
+        let run = tokio::spawn(async move { agent.run().await });
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("the agent connects")
+            .unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.next().await.unwrap().unwrap(); // hello: the session is open
+        // As if the response had been queued: the flag is set, nobody is notified.
+        updated.store(true, Ordering::Release);
+        drop(ws);
+        let ended = tokio::time::timeout(Duration::from_secs(5), run).await;
+        assert_eq!(ended.expect("exits without the backoff").unwrap(), Ok(()));
+    }
 }
