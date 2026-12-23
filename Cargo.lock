@@ -513,6 +513,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "escargot"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "189159de09e965c688ce1bfae3d974b8fc6826e2eaefcb6e0d40f337ec98492b"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "etcetera"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -616,6 +627,9 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
+ "escargot",
+ "frameit-proto",
+ "futures-util",
  "getrandom 0.4.4",
  "hmac",
  "http-body-util",
@@ -632,10 +646,12 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

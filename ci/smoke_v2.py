@@ -3,6 +3,7 @@
 Uses only the image's own Python: the hardened runtime has no shell or curl.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -57,6 +58,20 @@ run = subprocess.run(
 )
 assert run.returncode == 1 and "not enrolled" in run.stderr, (run.returncode, run.stderr)
 print("agent run without state: exit 1, not enrolled")
+
+# The server offers those same files: it leaves out a build whose checksum or
+# version it doesn't accept, so all three being there covers what the image
+# build wrote, and the download is the bundled file.
+status, _, body = get("/api/agents/releases/manifest")
+manifest = json.loads(body)
+assert status == 200 and manifest["version"] == expected, manifest
+assert sorted(manifest["files"]) == ["linux/amd64", "linux/arm", "linux/arm64"], manifest
+for platform, entry in manifest["files"].items():
+    with urllib.request.urlopen(BASE + entry["url"], timeout=10) as resp:
+        data = resp.read()
+    assert len(data) == entry["size"], (platform, len(data), entry)
+    assert hashlib.sha256(data).hexdigest() == entry["sha256"], platform
+print("agent manifest:", manifest["version"], sorted(manifest["files"]))
 
 # Security headers (#18) on the real build: the embedded index must work under
 # the CSP, so the policy must not need 'unsafe-inline', and only the kiosk may

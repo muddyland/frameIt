@@ -5,20 +5,25 @@
 //! `tower::ServiceExt::oneshot`, no socket needed.
 #![forbid(unsafe_code)]
 
+pub mod agents;
 pub mod api_tokens;
 pub mod assets;
 pub mod auth;
 pub mod config;
 pub mod db;
 pub mod downloader;
+pub mod enrollment;
 pub mod error;
+pub mod events;
 pub mod healthcheck;
+pub mod hub;
 mod input;
 pub mod maintenance;
 pub mod media;
 pub mod net;
 pub mod password;
 pub mod posters;
+pub mod releases;
 pub mod routes;
 pub mod security;
 pub mod session;

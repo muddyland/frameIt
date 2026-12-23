@@ -41,6 +41,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub images_dir: PathBuf,
     pub videos_dir: PathBuf,
+    /// The bundled agent binaries. Not created, and allowed to be missing.
+    pub agent_bin_dir: PathBuf,
     /// `SECRET_KEY`, or the contents of `DATA_DIR/secret.key`. Used as the
     /// HMAC key as UTF-8 bytes, exactly as the legacy app did, so frame
     /// tokens derived from it carry over.
@@ -67,6 +69,7 @@ impl fmt::Debug for Config {
             .field("data_dir", &self.data_dir)
             .field("images_dir", &self.images_dir)
             .field("videos_dir", &self.videos_dir)
+            .field("agent_bin_dir", &self.agent_bin_dir)
             .field("secret_key", &"<redacted>")
             .field("trusted_proxy_hops", &self.trusted_proxy_hops)
             .field("force_https", &self.force_https)
@@ -101,6 +104,7 @@ impl Config {
         let data_dir = dir("DATA_DIR", "./config");
         let images_dir = dir("IMAGES_DIR", "./images");
         let videos_dir = dir("VIDEOS_DIR", "./videos");
+        let agent_bin_dir = dir("AGENT_BIN_DIR", "/app/agent-bin");
         let trusted_proxy_hops = int(&get, "TRUSTED_PROXY_HOPS", 1, 0, 16)?;
         let force_https = flag(&get, "FORCE_HTTPS")?;
         let max_upload_mb = int(&get, "MAX_UPLOAD_MB", 16, 1, 4096)?;
@@ -140,6 +144,7 @@ impl Config {
             data_dir,
             images_dir,
             videos_dir,
+            agent_bin_dir,
             secret_key,
             trusted_proxy_hops,
             force_https,
@@ -310,6 +315,7 @@ mod tests {
         assert_eq!(c.deno_bin, Path::new("/usr/local/bin/deno"));
         assert_eq!(c.ffmpeg_bin, Path::new("/usr/bin/ffmpeg"));
         assert!(c.images_dir.is_dir() && c.videos_dir.is_dir());
+        assert_eq!(c.agent_bin_dir, Path::new("/app/agent-bin"));
         assert!(
             !format!("{c:?}").contains(&c.secret_key),
             "Debug leaks the key"

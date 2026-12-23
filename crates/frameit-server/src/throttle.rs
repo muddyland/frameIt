@@ -1,6 +1,7 @@
 //! Login throttling, a port of the legacy `_login_blocked` /
 //! `_record_login_failure` with its numbers: 10 failures inside 5 minutes
-//! from one client address lock that address out for 5 minutes.
+//! from one client address lock that address out for 5 minutes. Agent
+//! enrollment uses a second instance with the same numbers.
 //!
 //! Keyed by [`crate::net::client_ip`], so it is only as good as
 //! `TRUSTED_PROXY_HOPS`: set too high, clients choose their own key. One

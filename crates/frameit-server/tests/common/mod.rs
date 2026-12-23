@@ -2,6 +2,7 @@
 //! router with `oneshot`, plus a cookie-carrying client like a browser.
 #![allow(dead_code)]
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
@@ -9,7 +10,7 @@ use axum::{
     body::Body,
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
-use frameit_server::{AppState, assets::Memory, config::Config, router};
+use frameit_server::{AppState, assets::Memory, config::Config, hub::HubOptions, router};
 use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -57,6 +58,10 @@ impl TestServer {
     }
 
     pub async fn with_env(vars: &[(&str, &str)]) -> Self {
+        Self::with_hub(vars, HubOptions::default()).await
+    }
+
+    pub async fn with_hub(vars: &[(&str, &str)], hub: HubOptions) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut env = vec![
             (
@@ -71,6 +76,10 @@ impl TestServer {
                 "VIDEOS_DIR".to_owned(),
                 dir.path().join("videos").display().to_string(),
             ),
+            (
+                "AGENT_BIN_DIR".to_owned(),
+                dir.path().join("agent-bin").display().to_string(),
+            ),
             ("FRAMEIT_DISABLE_WORKERS".to_owned(), "1".to_owned()),
         ];
         env.extend(vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
@@ -81,9 +90,24 @@ impl TestServer {
                 .map(|(_, v)| v.clone())
         })
         .unwrap();
-        let state = AppState::new(config, Arc::new(assets())).await.unwrap();
+        let state = AppState::with_hub_options(config, Arc::new(assets()), hub)
+            .await
+            .unwrap();
         let app = router(state.clone());
         Self { state, app, dir }
+    }
+
+    /// Serves the same app on a real socket, for WebSockets and for clients
+    /// that hang up.
+    pub async fn listen(&self) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = self
+            .app
+            .clone()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
     }
 
     pub async fn send(&self, req: Request<Body>) -> Resp {
@@ -152,7 +176,10 @@ pub struct Client<'a> {
 
 impl Client<'_> {
     pub async fn request(&mut self, method: Method, uri: &str, body: Option<&Value>) -> Resp {
-        let mut b = Request::builder().method(method.clone()).uri(uri);
+        let mut b = Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header(header::HOST, "frames.example");
         if let Some(c) = &self.cookie {
             b = b.header(header::COOKIE, c);
         }

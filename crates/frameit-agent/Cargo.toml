@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 frameit-proto = { path = "../frameit-proto" }
 clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
-futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+futures-util = { workspace = true, features = ["sink"] }
 nix = { version = "0.31.4", default-features = false, features = ["fs", "hostname", "net", "signal", "user"] }
 rand = "0.10.5"
 # rustls on ring: ring's C builds with zig in the cross build, aws-lc-rs would
@@ -28,7 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
-tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+tokio-tungstenite = { workspace = true, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 toml = { version = "0.9.8", default-features = false, features = ["std", "serde", "parse"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

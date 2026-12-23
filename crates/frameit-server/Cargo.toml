@@ -11,9 +11,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+frameit-proto = { path = "../frameit-proto" }
 argon2.workspace = true
-axum = { workspace = true, features = ["multipart"] }
+axum = { workspace = true, features = ["multipart", "ws"] }
 base64.workspace = true
+futures-util.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 mime_guess.workspace = true
@@ -35,8 +37,13 @@ tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "tim
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
+escargot.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
 http-body-util.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tokio-tungstenite = { workspace = true, features = ["connect", "handshake"] }
 tower.workspace = true
