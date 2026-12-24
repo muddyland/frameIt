@@ -228,4 +228,46 @@ describe('frames store', () => {
     expect(store.frames?.[0].name).toBe('newer');
     expect(store.error).toBeNull();
   });
+
+  it('does not let a poll from before a delete bring the frame back', async () => {
+    let list = [frame(), frame({ id: 2 })];
+    const waiting: (() => void)[] = [];
+    serve(
+      handlers({
+        'GET /frames': () => {
+          const then = list;
+          return new Promise<Response>((r) => waiting.push(() => r(json(then))));
+        },
+        'DELETE /frames/1': () => {
+          list = [frame({ id: 2 })];
+          return new Response(null, { status: 204 });
+        },
+      }),
+    );
+    const store = useFramesStore();
+    const first = store.refresh();
+    waiting.shift()?.();
+    await first;
+
+    const poll = store.refresh();
+    await store.deleteFrame(1);
+    expect(store.frames?.map((f) => f.id)).toEqual([2]);
+    waiting.shift()?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.frames?.map((f) => f.id)).toEqual([2]);
+    waiting.shift()?.();
+    await poll;
+    expect(store.frames?.map((f) => f.id)).toEqual([2]);
+  });
+
+  it("puts the server's answer to a change in the list", async () => {
+    const calls = serve(
+      handlers({ 'PATCH /frames/1': () => json(frame({ name: 'From the server' })) }),
+    );
+    const store = useFramesStore();
+    await store.refresh();
+    await store.patchFrame(1, { name: 'Typed' });
+    expect(calls.at(-1)?.body).toEqual({ name: 'Typed' });
+    expect(store.frames?.[0].name).toBe('From the server');
+  });
 });

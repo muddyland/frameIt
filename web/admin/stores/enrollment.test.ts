@@ -11,6 +11,8 @@ const TOKEN = {
   used_at: null,
   frame_id: null,
 };
+const SECRET = 'shown-once-3333';
+const CREATED = { ...TOKEN, id: 8, token: SECRET, install_command: `curl … --token ${SECRET}` };
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -22,73 +24,71 @@ afterEach(() => {
 });
 
 describe('enrollment store', () => {
-  it('loads the token list as the server lists it', async () => {
-    serve({ 'GET /enrollment-tokens': () => json([TOKEN]) });
+  it('loads the list, and keeps it when a later load fails', async () => {
+    let up = true;
+    serve({
+      'GET /enrollment-tokens': () => (up ? json([TOKEN]) : json({ detail: 'nope' }, 500)),
+    });
     const store = useEnrollmentStore();
     await store.load();
     expect(store.tokens).toEqual([TOKEN]);
     expect(store.error).toBeNull();
-  });
-
-  it('keeps a failed load for the page to show', async () => {
-    serve({ 'GET /enrollment-tokens': () => json({ detail: 'nope' }, 500) });
-    const store = useEnrollmentStore();
+    up = false;
     await store.load();
-    expect(store.tokens).toBeNull();
+    expect(store.tokens).toEqual([TOKEN]);
     expect(store.error).toBe('nope');
   });
 
-  it('creates a token bound to a frame, and answers with it', async () => {
+  it('hands the token to the caller and keeps only the row', async () => {
     const calls = serve({
-      'POST /enrollment-tokens': () =>
-        json({ ...TOKEN, token: 'abc123', install_command: 'curl … | bash' }, 201),
+      'GET /enrollment-tokens': () => json([TOKEN]),
+      'POST /enrollment-tokens': () => json(CREATED, 201),
     });
     const store = useEnrollmentStore();
-    const created = await store.create(3);
-    expect(created.token).toBe('abc123');
-    expect(created.install_command).toContain('bash');
+    await store.load();
+    expect((await store.create(null)).token).toBe(SECRET);
+    expect(store.tokens?.map((t) => t.id)).toEqual([8, 7]);
+    expect(JSON.stringify(store.$state)).not.toContain(SECRET);
+    expect(calls.at(-1)?.body).toEqual({});
+  });
+
+  it('binds a token to a frame', async () => {
+    const calls = serve({ 'POST /enrollment-tokens': () => json(CREATED, 201) });
+    await useEnrollmentStore().create(3);
     expect(calls[0].body).toEqual({ frame_id: 3 });
   });
 
-  it('creates an unbound token with an empty body', async () => {
-    const calls = serve({
-      'POST /enrollment-tokens': () =>
-        json({ ...TOKEN, token: 'x', install_command: 'y' }, 201),
-    });
-    const store = useEnrollmentStore();
-    await store.create();
-    expect(calls[0].body).toEqual({});
-  });
-
-  it('puts a created token at the top of the list', async () => {
+  it('throws what create and revoke fail with', async () => {
     serve({
-      'GET /enrollment-tokens': () => json([TOKEN]),
-      'POST /enrollment-tokens': () =>
-        json({ ...TOKEN, id: 8, token: 't', install_command: 'c' }, 201),
+      'POST /enrollment-tokens': () => json({ detail: 'too many tokens' }, 429),
+      'DELETE /enrollment-tokens/7': () => json({ detail: 'already used' }, 409),
     });
     const store = useEnrollmentStore();
-    await store.load();
-    await store.create();
-    expect(store.tokens?.map((t) => t.id)).toEqual([8, 7]);
+    await expect(store.create(null)).rejects.toThrow('too many tokens');
+    await expect(store.revoke(7)).rejects.toThrow('already used');
   });
 
-  it('revokes a token and drops it from the list', async () => {
-    const calls = serve({
-      'GET /enrollment-tokens': () => json([TOKEN]),
-      'DELETE /enrollment-tokens/7': () => new Response(null, { status: 204 }),
+  it('does not let a load from before a revoke bring the token back', async () => {
+    let list = [TOKEN];
+    const waiting: (() => void)[] = [];
+    serve({
+      'GET /enrollment-tokens': () => {
+        const then = list;
+        return new Promise((r) => waiting.push(() => r(json(then))));
+      },
+      'DELETE /enrollment-tokens/7': () => {
+        list = [];
+        return new Response(null, { status: 204 });
+      },
     });
     const store = useEnrollmentStore();
-    await store.load();
+    const load = store.load();
     await store.revoke(7);
-    expect(
-      calls.some((c) => c.method === 'DELETE' && c.path === '/enrollment-tokens/7'),
-    ).toBe(true);
+    waiting.shift()?.();
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    expect(store.tokens).toBeNull();
+    waiting.shift()?.();
+    await load;
     expect(store.tokens).toEqual([]);
-  });
-
-  it('throws when create fails, for the dialog to word', async () => {
-    serve({ 'POST /enrollment-tokens': () => json({ detail: 'rate limited' }, 429) });
-    const store = useEnrollmentStore();
-    await expect(store.create()).rejects.toThrow('rate limited');
   });
 });

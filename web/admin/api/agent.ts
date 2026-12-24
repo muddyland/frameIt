@@ -38,6 +38,11 @@ export function agentOffline(e: unknown): boolean {
   return e instanceof ApiError && e.status === 503;
 }
 
+/** True when the failure is the agent's own answer, which proves it is connected. */
+export function agentAnswered(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 502;
+}
+
 /** True when the server stopped waiting. The agent may still finish the job. */
 export function agentTimedOut(e: unknown): boolean {
   return e instanceof ApiError && e.status === 504;
