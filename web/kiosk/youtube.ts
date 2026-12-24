@@ -32,22 +32,41 @@ declare global {
 export const ENDED = 0;
 export const PLAYING = 1;
 
+/** Less than the kiosk's own limit for a trailer that doesn't start. */
+export const SCRIPT_SECONDS = 20;
+
 let loading: Promise<YouTubeApi> | null = null;
 
 /**
  * Loads YouTube's script when a trailer first needs it. A frame whose trailers
  * are all cached never contacts YouTube. A failed load is tried again the next
  * time.
+ *
+ * The script is only a loader for the real one. If that second download fails,
+ * no event says so, hence the time limit.
  */
 export function loadYouTube(): Promise<YouTubeApi> {
+  // It may have come after the time limit.
+  if (window.YT?.Player) return Promise.resolve(window.YT as YouTubeApi);
   loading ??= new Promise<YouTubeApi>((resolve, reject) => {
+    // What a failed load left behind makes the loader do nothing. It can't be
+    // deleted: the loader declares it with `var`.
+    window.YT = undefined;
     const script = document.createElement('script');
-    window.onYouTubeIframeAPIReady = () => resolve(window.YT as YouTubeApi);
-    script.onerror = () => {
+    const fail = () => {
+      clearTimeout(timer);
+      // An error after the time limit must not end the next attempt.
+      script.onerror = null;
       loading = null;
       script.remove();
       reject(new Error("YouTube's player didn't load"));
     };
+    const timer = setTimeout(fail, SCRIPT_SECONDS * 1000);
+    window.onYouTubeIframeAPIReady = () => {
+      clearTimeout(timer);
+      resolve(window.YT as YouTubeApi);
+    };
+    script.onerror = fail;
     script.src = 'https://www.youtube.com/iframe_api';
     document.head.append(script);
   });
