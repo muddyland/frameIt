@@ -202,6 +202,63 @@ describe('what is shown', () => {
     expect(reads('next')).toBe(3);
   });
 
+  it('now playing: a cover that failed once, as soon as it loads', async () => {
+    vi.spyOn(HTMLImageElement.prototype, 'decode').mockRejectedValueOnce(new Error('502'));
+    item = MUSIC;
+    await open();
+    expect(find('no-cover').exists()).toBe(true);
+    await seconds(15);
+    expect(find('still').attributes('src')).toBe(MUSIC.url);
+    expect(find('no-cover').exists()).toBe(false);
+  });
+
+  it('now playing: the placeholder until the next cover is there, not the one before', async () => {
+    item = MUSIC;
+    await open();
+    const decode = vi.spyOn(HTMLImageElement.prototype, 'decode').mockRejectedValueOnce(new Error('broken'));
+    item = { ...MUSIC, url: '/images/now_playing/b.jpg?v=2' };
+    await send({ type: 'now_playing' });
+    let loaded = () => {};
+    decode.mockImplementationOnce(() => new Promise((resolve) => (loaded = resolve)));
+    item = { ...MUSIC, url: '/images/now_playing/c.jpg?v=3' };
+    await send({ type: 'now_playing' });
+    expect(find('no-cover').exists()).toBe(true);
+    loaded();
+    await seconds(0);
+    expect(find('still').attributes('src')).toBe('/images/now_playing/c.jpg?v=3');
+    expect(find('no-cover').exists()).toBe(false);
+  });
+
+  it('the newest picture, when an older one finishes loading after it', async () => {
+    await open();
+    let loaded = () => {};
+    vi.spyOn(HTMLImageElement.prototype, 'decode').mockImplementationOnce(
+      () => new Promise((resolve) => (loaded = resolve)),
+    );
+    item = { ...POSTER, url: '/images/b.png' };
+    await send({ type: 'command', command: 'next' });
+    item = POSTER;
+    await send({ type: 'command', command: 'next' });
+    loaded();
+    await seconds(0);
+    expect(find('still').attributes('src')).toBe('/images/a.png');
+  });
+
+  it('a poster that replaced one still loading is not skipped for it', async () => {
+    let replaced = () => {};
+    vi.spyOn(HTMLImageElement.prototype, 'decode').mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (replaced = () => reject(new Error('src changed')))),
+    );
+    await open();
+    item = { ...POSTER, url: '/images/b.png' };
+    await send({ type: 'command', command: 'next' });
+    // What a browser does to decode() when the image gets another src.
+    replaced();
+    await seconds(0);
+    expect(reads('next')).toBe(2);
+    expect(find('still').attributes('src')).toBe('/images/b.png');
+  });
+
   it('an empty library, until there is something', async () => {
     item = { type: 'empty' };
     await open();
@@ -281,6 +338,14 @@ describe('/config', () => {
       await seconds(1);
       expect(reads('config')).toBe(before + i);
     }
+  });
+
+  it('is read again when the stream opens, for a change just before that', async () => {
+    await open({ connected: false });
+    config = { ...config, rotation: 90 };
+    stream().onopen!();
+    await seconds(0);
+    expect(find('screen').attributes('style')).toContain('rotate(90deg)');
   });
 
   it('pauses and resumes with display_on, from every answer', async () => {

@@ -221,6 +221,15 @@ describe('while the display is off', () => {
     expect(server.reads).toBe(2);
   });
 
+  it('does not bring a poster back for another interval', async () => {
+    const { server, player } = await started(POSTER, 300);
+    player.setDisplay(false);
+    await seconds(1);
+    player.setDisplay(true);
+    await seconds(0);
+    expect(server.reads).toBe(2);
+  });
+
   it('holds a trailer and its watchdog, and lets it go on', async () => {
     const { server, player, key } = await started(TRAILER);
     player.remaining(key(), 100);

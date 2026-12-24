@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Clapperboard } from '@lucide/vue';
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, onUnmounted, ref } from 'vue';
 
 import { startKiosk } from './kiosk';
 import KioskMessage from './KioskMessage.vue';
@@ -28,9 +28,12 @@ const still = computed(() => {
   const i = item.value;
   return i?.type === 'poster' || i?.type === 'now_playing' ? i.url : null;
 });
-/** The cover didn't load. Unlike a poster it isn't skipped: the music plays on. */
+/**
+ * The cover didn't load. Unlike a poster it isn't skipped: the music plays on, and
+ * the next read tries again. Only a picture that is there clears this. Clearing it
+ * when the next cover starts to load would uncover the one from before the failure.
+ */
 const noCover = ref(false);
-watch(still, () => (noCover.value = false));
 
 const banners = computed<[string, string]>(() => {
   const i = item.value;
@@ -45,6 +48,11 @@ const banners = computed<[string, string]>(() => {
       return ['', ''];
   }
 });
+
+function stillShown() {
+  noCover.value = false;
+  kiosk?.player.started(turn.value);
+}
 
 function stillFailed() {
   if (nowPlaying.value) noCover.value = true;
@@ -96,7 +104,7 @@ function stillFailed() {
         <StillImage
           :src="still"
           :turn="turn"
-          @shown="kiosk.player.started(turn)"
+          @shown="stillShown"
           @failed="stillFailed"
         />
         <template v-if="trailer">
