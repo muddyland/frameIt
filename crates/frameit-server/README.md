@@ -154,6 +154,11 @@ The connection handling and its limits are in `src/hub.rs`.
 `?t=` puts the token in the URL, where a reverse proxy may log it. Use the header
 for everything but `EventSource`, which can't send one.
 
+The kiosk page (`web/kiosk`) is at `/kiosk/?frame=<id>#t=<frame token>`. It takes
+the token out of the address once it has read it. Without a token it is a
+preview, for a browser that is signed in to the admin pages: it says so in a
+corner, and plays on when the frame's own display is off.
+
 ## Now playing
 
 `POST /api/now-playing` takes the v1 form with the token from
