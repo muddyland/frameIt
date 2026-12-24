@@ -26,8 +26,24 @@ export function useInlineEdit() {
     opening += 1;
     editingId.value = id;
     await nextTick();
+    focusForm();
+  }
+
+  function focusForm() {
     // Not simply the first input: it can be disabled, which takes no focus.
     document.getElementById(formId)?.querySelector<HTMLInputElement>('input:not(:disabled)')?.focus();
+  }
+
+  /**
+   * To be called when a save has ended. The browser drops the focus to
+   * `<body>` when the busy Save button is disabled, and after a failed save
+   * the form is still open and has to hear Escape. A focus the user has moved
+   * elsewhere meanwhile is theirs.
+   */
+  async function refocus() {
+    await nextTick();
+    const at = document.activeElement;
+    if (!at || at === document.body) focusForm();
   }
 
   /** Closes the form and gives the focus back to the row's Edit button. */
@@ -53,5 +69,5 @@ export function useInlineEdit() {
     };
   }
 
-  return { editingId, formId, buttonId, open, close, closer };
+  return { editingId, formId, buttonId, open, close, closer, refocus };
 }

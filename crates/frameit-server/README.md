@@ -45,6 +45,10 @@ single connection and reads through a read-only pool, so no request ever sees
 "database is locked" (see `src/db.rs`). Migrations live in `migrations/`,
 are embedded in the binary with `sqlx::migrate!`, and run at start.
 
+Servers that start on one `DATA_DIR` at the same time, as when a container is
+replaced, take turns: each holds a lock on `DATA_DIR/.startup.lock` until its
+database is open (see `src/startup_lock.rs`).
+
 Queries are plain `sqlx::query`/`query_as` with `FromRow`, not the `query!`
 macros: those need a live database or a committed `.sqlx/` cache at compile
 time, which the cross build in `Dockerfile.v2` doesn't have.
@@ -93,6 +97,11 @@ answers an anonymous request with anything but 401.
   `frame_id` the token creates a new frame from the default settings; with it,
   the frame keeps its id and settings and gets a new agent credential, and the
   old one stops working at once.
+- `GET /install.sh` is the Pi installer that command downloads
+  (`src/install.sh`, embedded in the binary). It is public and holds no secret:
+  only this server's address is filled in, and the token is passed on the
+  command line. What it does, and how to undo it, is in
+  `crates/frameit-agent/README.md`.
 - Ten enrollment attempts in five minutes from one client address lock it out
   for five minutes, separately from logins.
 - Agents connect to `/api/agents/ws`. The credential is checked before the
@@ -138,7 +147,9 @@ The connection handling and its limits are in `src/hub.rs`.
   frame count as online, but it does take a turn in the frame's rotation.
 - `/config` returns `frame_id`, `name`, `rotation`, `interval_seconds` and
   `display_on`. That is the last display state the frame's agent reported, and
-  `true` when there is none or the agent is disconnected.
+  `true` when there is none or the agent is disconnected. A restart of the kiosk
+  (`kiosk.reload`, or `system.service_restart` of `frameit-ui`) makes the state
+  unknown, so it is `true` again until the next report.
 - `/next` returns one of the types `poster`, `trailer`, `now_playing` or
   `empty`. The rules are in `src/selection.rs`.
 - `/events` is a stream of server-sent events whose data is JSON with a `type`:
@@ -153,6 +164,11 @@ The connection handling and its limits are in `src/hub.rs`.
 
 `?t=` puts the token in the URL, where a reverse proxy may log it. Use the header
 for everything but `EventSource`, which can't send one.
+
+The kiosk page (`web/kiosk`) is at `/kiosk/?frame=<id>#t=<frame token>`. It takes
+the token out of the address once it has read it. Without a token it is a
+preview, for a browser that is signed in to the admin pages: it says so in a
+corner, and plays on when the frame's own display is off.
 
 ## Now playing
 

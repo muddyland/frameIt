@@ -101,4 +101,11 @@ delete `frameit-v2.db` (everything done in v2 is lost) and start it again.
 
 Once you are sure that you stay with v2, you can delete `frameit.db`,
 `frameit.db-wal`, `frameit.db-shm` and the `frameit.db.v1-backup-*` files. They
-contain v1's agent credentials and password hash.
+contain v1's agent credentials and password hash, and the now-playing token in
+plain text. v2 still accepts that token. To end it, choose **Regenerate token**
+under **Settings**, **Now Playing**, and enter the new token in Home Assistant.
+
+Delete the copy from step 2, `/path/to/your/frameit/data-v1`, too. It holds the
+same database, and `secret.key`, which v2 still uses: every frame's token is
+derived from it, and **Regenerate token** doesn't change that. Keep the
+`secret.key` in `config`: v2 needs it.

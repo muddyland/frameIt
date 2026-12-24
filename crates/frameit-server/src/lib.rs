@@ -19,6 +19,7 @@ pub mod frames;
 pub mod healthcheck;
 pub mod hub;
 mod input;
+mod install;
 pub mod kiosk;
 pub mod legacy_import;
 pub mod maintenance;
@@ -33,6 +34,7 @@ pub mod security;
 pub mod selection;
 pub mod session;
 pub mod settings;
+pub mod startup_lock;
 pub mod state;
 pub mod throttle;
 pub mod time;
@@ -80,6 +82,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .nest("/api", routes::api(state.clone()))
         .route("/", get(|| async { Redirect::temporary("/admin/") }))
+        .route(
+            "/install.sh",
+            get(install::script).with_state(state.clone()),
+        )
         .merge(web::routes(state.assets.clone()))
         .merge(media::routes(state.clone()))
         .fallback(not_found)

@@ -59,7 +59,7 @@ async function signOut() {
       class="brand"
     >
       <img
-        src="../assets/icon.svg"
+        src="@shared/icon.svg"
         alt=""
         width="30"
         height="24"

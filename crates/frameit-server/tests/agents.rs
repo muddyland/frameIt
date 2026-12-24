@@ -1128,6 +1128,60 @@ async fn the_kiosk_config_says_whether_the_display_is_on() {
     assert_eq!(display_on().await, true, "disconnected");
 }
 
+// The kiosk's new X session lights the screen, and the agent's connection stays
+// up through it, so nothing else would clear the old state.
+#[tokio::test]
+async fn a_kiosk_restart_makes_the_display_state_unknown() {
+    let (rig, mut agent) = Rig::new().await;
+    let id = rig.cred.frame_id;
+    let display_on = async || {
+        let r = rig.api().get(&format!("/api/kiosk/{id}/config")).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        r.json()["display_on"].clone()
+    };
+    let answer = async |agent: &mut Agent, method: &str, params: &Value, result: Value| {
+        let call = rig.relay(method, Some(params.clone()));
+        let req = agent.recv().await;
+        assert_eq!(req["method"], method);
+        agent.respond(&req["id"], result).await;
+        assert_eq!(call.await.unwrap().status, StatusCode::OK);
+    };
+    let off = json!({"on": false});
+    let mut events = rig.s.state.events.subscribe(id);
+    for (method, params, output) in [
+        ("kiosk.reload", json!({}), None),
+        (
+            "system.service_restart",
+            json!({"name": "frameit-ui"}),
+            Some(""),
+        ),
+    ] {
+        let result = |ok: bool| match output {
+            Some(output) => json!({"ok": ok, "output": output}),
+            None => json!({"ok": ok}),
+        };
+        answer(&mut agent, "display.set", &off, off.clone()).await;
+        assert_eq!(display_on().await, false);
+        let e = tokio::time::timeout(WAIT, events.recv()).await.unwrap();
+        assert_eq!(e, Some(Event::Display { on: false }));
+
+        answer(&mut agent, method, &params, result(false)).await;
+        assert_eq!(display_on().await, false, "{method} failed");
+        answer(&mut agent, method, &params, result(true)).await;
+        assert_eq!(display_on().await, true, "{method}");
+    }
+
+    // Restarting the agent itself leaves the kiosk and its screen alone. The
+    // first event since the last round is this one: a restart publishes none.
+    answer(&mut agent, "display.set", &off, off.clone()).await;
+    let e = tokio::time::timeout(WAIT, events.recv()).await.unwrap();
+    assert_eq!(e, Some(Event::Display { on: false }));
+    let params = json!({"name": "frameit-agent"});
+    let result = json!({"ok": true, "output": ""});
+    answer(&mut agent, "system.service_restart", &params, result).await;
+    assert_eq!(display_on().await, false, "frameit-agent");
+}
+
 // ── Releases ────────────────────────────────────────────────────────────────
 
 fn write_builds(dir: &std::path::Path, archs: &[&str]) {

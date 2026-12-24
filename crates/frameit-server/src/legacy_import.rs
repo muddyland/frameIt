@@ -19,12 +19,12 @@
 //! over a network file system without locks.
 
 use std::fmt::{self, Display, Write as _};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use nix::fcntl::{FcntlArg, Flock, FlockArg, fcntl};
+use nix::fcntl::{FcntlArg, fcntl};
 use nix::libc;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection};
@@ -32,14 +32,13 @@ use sqlx::{AssertSqlSafe, ConnectOptions, Connection};
 use crate::db::{DB_FILE, MIGRATOR};
 use crate::media::is_poster_name;
 use crate::session::credential_hash;
+use crate::startup_lock::StartupLock;
 use crate::time::rfc3339;
 
 pub const LEGACY_FILE: &str = "frameit.db";
 /// Written after an import, for people. The server doesn't read it.
 pub const MARKER_FILE: &str = "IMPORTED_FROM_V1";
 const WORK_DIR: &str = ".v1-import";
-/// v1 holds a lock on this file while it starts.
-const STARTUP_LOCK: &str = ".startup.lock";
 
 #[derive(Debug)]
 pub struct ImportError(String);
@@ -79,7 +78,12 @@ impl Display for Report {
 
 /// Imports v1's database if there is one and v2 has none yet. `None`: there was
 /// nothing to do.
-pub async fn run(data_dir: &Path, now: i64) -> Result<Option<Report>, ImportError> {
+///
+/// Under the lock from the first look on. Of two servers started at once, the
+/// second then finds the work done, and [`find`], which opens v1's database, can't
+/// look like a running v1 to the other one's [`in_use`].
+pub async fn run(lock: &StartupLock, now: i64) -> Result<Option<Report>, ImportError> {
+    let data_dir = lock.data_dir();
     let target = data_dir.join(DB_FILE);
     if exists(&target)? {
         return Ok(None);
@@ -87,12 +91,6 @@ pub async fn run(data_dir: &Path, now: i64) -> Result<Option<Report>, ImportErro
     let Some(legacy) = find(data_dir).await? else {
         return Ok(None);
     };
-    // Of two servers started at once, the second waits here and then finds the
-    // work done. A v1 that is starting waits as well.
-    let _lock = startup_lock(data_dir).await?;
-    if exists(&target)? {
-        return Ok(None);
-    }
     if in_use(&legacy).map_err(failed(legacy.display()))? {
         return Err(ImportError(format!(
             "{} is in use: stop FrameIT v1, then start this server again",
@@ -223,20 +221,6 @@ impl Drop for WorkDir {
     }
 }
 
-async fn startup_lock(data_dir: &Path) -> Result<Flock<File>, ImportError> {
-    let path = data_dir.join(STARTUP_LOCK);
-    let doing = format!("locking {}", path.display());
-    // Waits, so not on a thread the runtime needs.
-    let lock = tokio::task::spawn_blocking(move || {
-        let file = OpenOptions::new().append(true).create(true).open(path)?;
-        Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, e)| io::Error::from(e))
-    });
-    lock.await
-        .map_err(io::Error::other)
-        .flatten()
-        .map_err(failed(doing))
-}
-
 /// Whether any process has this database open. In WAL mode every connection
 /// keeps a shared lock on the file for as long as it is open. This only asks who
 /// holds the bytes SQLite locks (`PENDING_BYTE` and the 511 after it): getting
@@ -311,9 +295,10 @@ fn read_only_uri(path: &Path) -> String {
 ///
 /// v1's columns allow more than v2's: most may be NULL, which v1 reads as the
 /// default, and versions before the hardened release stored some values
-/// unchecked. Those become the default too, see [`CHECKED`]. v1 stores UTC as
-/// `YYYY-MM-DD HH:MM:SS.ffffff`; the fraction is cut off, because SQLite would
-/// round it.
+/// unchecked. Those become the default too, see [`CHECKED`]. That includes text
+/// and fractions in an INTEGER column: SQLite keeps them, and v2 then can't read
+/// the row. v1 stores UTC as `YYYY-MM-DD HH:MM:SS.ffffff`; the fraction is cut
+/// off, because SQLite would round it.
 const STEPS: &[(&str, &str)] = &[
     (
         "admin users",
@@ -332,7 +317,7 @@ const STEPS: &[(&str, &str)] = &[
          CASE WHEN default_rotation IN (0, 90, 180, 270) THEN default_rotation ELSE 0 END, \
          CASE WHEN default_content_mode IN ('pool', 'pinned') THEN default_content_mode ELSE 'pool' END, \
          CASE WHEN default_pinned_type IN ('poster', 'trailer') THEN default_pinned_type END, \
-         default_pinned_id, \
+         CASE WHEN typeof(default_pinned_id) = 'integer' THEN default_pinned_id END, \
          CASE WHEN pool_order IN ('random', 'sequential') THEN pool_order ELSE 'random' END, \
          trailer_weight_percent, dashboard_refresh_seconds, signal_poll_seconds, \
          log_retention_days, default_title_above_options, default_title_below_options, \
@@ -369,7 +354,8 @@ const STEPS: &[(&str, &str)] = &[
          MIN(MAX(COALESCE(interval_seconds, 300), 10), 86400), \
          CASE WHEN content_mode IN ('pool', 'pinned') THEN content_mode ELSE 'pool' END, \
          CASE WHEN pinned_type IN ('poster', 'trailer') THEN pinned_type END, \
-         pinned_id, COALESCE(show_now_playing, 0) <> 0 FROM legacy.frame",
+         CASE WHEN typeof(pinned_id) = 'integer' THEN pinned_id END, \
+         COALESCE(show_now_playing, 0) <> 0 FROM legacy.frame",
     ),
     (
         "now playing",
@@ -396,11 +382,13 @@ const CHECKED: &[(&str, &str)] = &[
     ("settings", "default_rotation"),
     ("settings", "default_content_mode"),
     ("settings", "default_pinned_type"),
+    ("settings", "default_pinned_id"),
     ("settings", "pool_order"),
     ("frame", "rotation"),
     ("frame", "interval_seconds"),
     ("frame", "content_mode"),
     ("frame", "pinned_type"),
+    ("frame", "pinned_id"),
     ("now_playing", "state"),
 ];
 

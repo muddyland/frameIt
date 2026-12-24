@@ -208,6 +208,35 @@ describe('actions', () => {
     expect(toasts()).toEqual(['error: Hallway: xset failed']);
   });
 
+  it('drops a display answer from before the switch', async () => {
+    let answer!: (r: Response) => void;
+    const statuses: Handler[] = [result({ on: true }), () => new Promise((r) => (answer = r))];
+    const calls = await open({
+      [relay('display.status')]: (c) => statuses.shift()!(c),
+      [relay('display.set')]: (c) => json({ result: c.body }),
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sent(calls, 'display.status')).toHaveLength(2);
+
+    const toggle = get('display').get<HTMLInputElement>('input');
+    await toggle.setValue(false);
+    await flushPromises();
+    // Enabled again: the switch is over, and only the old poll is still out.
+    expect(toggle.element.disabled).toBe(false);
+    answer(json({ result: { on: true } }));
+    await flushPromises();
+    expect(toggle.element.checked).toBe(false);
+  });
+
+  it('does not poll the display while it is being switched', async () => {
+    const calls = await open({ [relay('display.set')]: () => new Promise(() => {}) });
+    await get('display').get('input').setValue(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The round went out, without the display.
+    expect(sent(calls, 'system.info')).toHaveLength(2);
+    expect(sent(calls, 'display.status')).toHaveLength(1);
+  });
+
   it('restarts a service and reports one that did not', async () => {
     let ok = true;
     const calls = await open({

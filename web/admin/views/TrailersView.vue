@@ -85,7 +85,7 @@ async function setActive(t: Trailer, active: boolean) {
 // save keeps the form and its text: the title is the point of the edit,
 // and losing it to a retry would mean typing the correction all over.
 
-const { editingId, formId, buttonId, open, close, closer } = useInlineEdit();
+const { editingId, formId, buttonId, open, close, closer, refocus } = useInlineEdit();
 const editTitle = ref('');
 const editTitleError = ref('');
 const savingEdit = ref(false);
@@ -117,6 +117,7 @@ async function saveEdit(t: Trailer) {
     toasts.failure(e);
   } finally {
     savingEdit.value = false;
+    void refocus();
   }
 }
 

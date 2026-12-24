@@ -1,0 +1,193 @@
+/*
+ * For a Pi 3B+: only opacity is animated (and the spinner's turn), which the GPU
+ * does alone. Sizes are in cqw/cqh, the size of the turned screen, because vw and
+ * vh don't turn with it.
+ */
+body {
+  background: #000;
+  color: #fff;
+  overflow: hidden;
+}
+
+/* Its size and the turn itself are in rotation.ts. */
+.screen {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  container-type: size;
+  overflow: hidden;
+  background: #000;
+}
+
+.banner {
+  flex: 0 0 10%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 1rem;
+  font-size: clamp(1rem, min(3cqw, 4cqh), 3.5rem);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.05em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.banner span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.still,
+.trailer,
+.trailer iframe,
+.cover-missing,
+.music-paused {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.still,
+.trailer {
+  object-fit: contain;
+}
+
+.still {
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+
+.still.visible {
+  opacity: 1;
+}
+
+.cover-missing {
+  display: grid;
+  place-items: center;
+  background: #0b0b0b;
+  color: #3a3a3a;
+}
+
+.cover-missing svg {
+  width: 20cqmin;
+  height: 20cqmin;
+}
+
+/* Over the cover, not instead of it: what is paused stays recognisable. */
+.music-paused {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  background: rgb(0 0 0 / 45%);
+  color: rgb(255 255 255 / 90%);
+  font-size: clamp(0.9rem, 3cqmin, 2rem);
+  font-weight: 600;
+  letter-spacing: 0.35em;
+  text-transform: uppercase;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+.music-paused.visible {
+  opacity: 1;
+}
+
+.pause-sign {
+  display: flex;
+  gap: 3cqmin;
+}
+
+.pause-sign span {
+  width: 3cqmin;
+  height: 11cqmin;
+  border-radius: 0.6cqmin;
+  background: currentcolor;
+}
+
+.message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 2rem;
+  color: var(--muted);
+  font-size: clamp(1rem, 2.5cqmin, 1.75rem);
+  text-align: center;
+}
+
+.message h1 {
+  margin: 0;
+  color: var(--text);
+  font-size: 1.6em;
+}
+
+.message p {
+  max-width: 36em;
+  margin: 0;
+  line-height: 1.5;
+}
+
+.spinner {
+  position: absolute;
+  top: calc(50% - 24px);
+  left: calc(50% - 24px);
+  width: 48px;
+  height: 48px;
+  border: 5px solid #333;
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: turn 0.8s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.preview {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  background: var(--accent-strong);
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.connection {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 1.5px rgb(0 0 0 / 55%);
+}
+
+.connection.online {
+  background: var(--ok);
+}

@@ -57,7 +57,9 @@ export const useEnrollmentStore = defineStore('enrollment', () => {
     changes += 1;
     const { id, created_at, expires_at, used_at, frame_id } = created;
     const row: EnrollmentToken = { id, created_at, expires_at, used_at, frame_id };
-    tokens.value = [row, ...(tokens.value ?? [])];
+    // A load that landed while the POST was in flight can already hold the
+    // row; prepending again would list the token twice (#49).
+    tokens.value = [row, ...(tokens.value ?? []).filter((t) => t.id !== id)];
     return created;
   }
 

@@ -7,8 +7,10 @@
 
 mod common;
 
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -18,7 +20,9 @@ use frameit_server::healthcheck;
 use frameit_server::hub::HubOptions;
 use frameit_server::legacy_import::{self, LEGACY_FILE, MARKER_FILE, Report};
 use frameit_server::session::credential_hash;
+use frameit_server::startup_lock::StartupLock;
 use frameit_server::time::rfc3339;
+use nix::fcntl::{Flock, FlockArg};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
@@ -87,9 +91,13 @@ async fn open(path: &Path) -> SqliteConnection {
         .unwrap()
 }
 
+async fn run(dir: &Path) -> Option<Report> {
+    let lock = StartupLock::take(dir).unwrap();
+    legacy_import::run(&lock, NOW).await.unwrap()
+}
+
 async fn import(dir: &Path) -> Report {
-    let report = legacy_import::run(dir, NOW).await.unwrap();
-    report.expect("an import")
+    run(dir).await.expect("an import")
 }
 
 /// The names in `dir`, without the ones SQLite makes next to an open database.
@@ -271,7 +279,7 @@ async fn values_v2_does_not_allow_become_the_default() {
     legacy(
         dir,
         "UPDATE frame SET rotation = 45, content_mode = 'slideshow', pinned_type = 'video', \
-         interval_seconds = 5 WHERE id = 1; \
+         pinned_id = 1.5, interval_seconds = 5 WHERE id = 1; \
          UPDATE frame SET rotation = NULL, content_mode = NULL, interval_seconds = NULL, \
          show_now_playing = NULL, name = NULL WHERE id = 2; \
          UPDATE poster SET sort_order = NULL, active = NULL, created_at = NULL, \
@@ -279,7 +287,7 @@ async fn values_v2_does_not_allow_become_the_default() {
          UPDATE trailer SET cache_status = 'downloading' WHERE id = 1; \
          UPDATE trailer SET cache_status = 'queued', created_at = 'yesterday' WHERE id = 2; \
          UPDATE settings SET pool_order = 'shuffle', default_rotation = 1, \
-         now_playing_webhook_token = NULL; \
+         default_pinned_id = 'abc', now_playing_webhook_token = NULL; \
          UPDATE now_playing SET state = 'buffering', updated_at = NULL; \
          INSERT INTO frame_log VALUES (7, 99, 'poster', 1, '2026-12-20 11:00:00.000000'); \
          INSERT INTO frame_log VALUES (8, 1, 'poster', 1, NULL);",
@@ -295,10 +303,12 @@ async fn values_v2_does_not_allow_become_the_default() {
         [
             replaced("frame.content_mode"),
             replaced("frame.interval_seconds"),
+            replaced("frame.pinned_id"),
             replaced("frame.pinned_type"),
             replaced("frame.rotation"),
             replaced("now_playing.state"),
             "poster 1: v2 can't show a file named \"my photo.jpg\", upload it again".to_owned(),
+            replaced("settings.default_pinned_id"),
             replaced("settings.default_rotation"),
             replaced("settings.pool_order"),
         ]
@@ -314,16 +324,17 @@ async fn values_v2_does_not_allow_become_the_default() {
         "rotation",
         "content_mode",
         "pinned_type",
+        "pinned_id",
         "interval_seconds",
         "show_now_playing",
     ];
     assert_eq!(
         json!(pick(&frames[0], &keys)),
-        json!(["Living room", 0, "pool", null, 10, 1])
+        json!(["Living room", 0, "pool", null, null, 10, 1])
     );
     assert_eq!(
         json!(pick(&frames[1], &keys)),
-        json!([null, 0, "pool", "poster", 300, 0])
+        json!([null, 0, "pool", "poster", 1, 300, 0])
     );
     let posters = rows(&mut v2, "poster").await;
     assert_eq!(
@@ -338,8 +349,16 @@ async fn values_v2_does_not_allow_become_the_default() {
     );
     assert_eq!(json!(pick(&trailers[1], &keys)), json!([null, 1, NOW]));
     let settings = rows(&mut v2, "settings").await;
-    let keys = ["pool_order", "default_rotation", "now_playing_token_hash"];
-    assert_eq!(json!(pick(&settings[0], &keys)), json!(["random", 0, null]));
+    let keys = [
+        "pool_order",
+        "default_rotation",
+        "default_pinned_id",
+        "now_playing_token_hash",
+    ];
+    assert_eq!(
+        json!(pick(&settings[0], &keys)),
+        json!(["random", 0, null, null])
+    );
     let playing = rows(&mut v2, "now_playing").await;
     assert_eq!(
         json!(pick(&playing[0], &["state", "updated_at"])),
@@ -427,11 +446,10 @@ async fn only_a_v1_database_is_imported() {
     ] {
         let dir = tmp.path().join(case);
         legacy(&dir, sql).await;
-        let report = legacy_import::run(&dir, NOW).await.unwrap();
-        assert!(report.is_none(), "{case}");
+        assert!(run(&dir).await.is_none(), "{case}");
         assert_eq!(files(&dir), [LEGACY_FILE], "{case}");
     }
-    assert!(legacy_import::run(tmp.path(), NOW).await.unwrap().is_none());
+    assert!(run(tmp.path()).await.is_none());
 }
 
 // ── v2 on an imported database ──────────────────────────────────────────────
@@ -496,6 +514,42 @@ async fn v2_works_with_what_was_imported() {
     assert_eq!(r.json()["frames_signalled"], 1);
 }
 
+/// SQLite keeps text in an INTEGER column, and v2 can't read a row that has some:
+/// one such frame made the whole list a 500.
+#[tokio::test]
+async fn a_pinned_id_that_is_not_a_number_does_not_break_the_frames() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("config");
+    legacy(
+        &dir,
+        "UPDATE frame SET pinned_id = 'abc' WHERE id = 2; \
+         UPDATE settings SET default_pinned_id = 'abc'",
+    )
+    .await;
+    let report = import(&dir).await;
+    assert_eq!(
+        report.warnings,
+        [
+            "settings.default_pinned_id: 1 value(s) that v2 doesn't allow were replaced",
+            "frame.pinned_id: 1 value(s) that v2 doesn't allow were replaced",
+        ]
+    );
+
+    let s = TestServer::in_dir(tmp, &[], HubOptions::default()).await;
+    let (mut admin, r) = s.login(PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for uri in ["/api/frames", "/api/frames/2", "/api/settings"] {
+        let r = admin.get(uri).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+    }
+    let frame = admin.get("/api/frames/2").await.json();
+    assert_eq!(frame["pinned_id"], Value::Null);
+    // Still set to "pinned", but with nothing pinned it shows the pool.
+    assert_eq!(frame["content_mode"], "pinned");
+    let r = s.kiosk(2, "next").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
 // ── The binary ──────────────────────────────────────────────────────────────
 
 fn server(root: &Path) -> Command {
@@ -541,28 +595,68 @@ fn refuses_to_start(root: &Path) -> String {
     text(&out.stdout) + &text(&out.stderr)
 }
 
+/// A server on an address of its own, with its log in a pipe.
+struct Running {
+    child: Child,
+    addr: SocketAddr,
+}
+
+/// Starts `n` servers at the same time.
+fn spawn(root: &Path, n: usize) -> Vec<Running> {
+    // The port was free a moment ago. On 127.0.0.1 another test's server could
+    // get it in between, and there are many here, so each has its own address.
+    static NEXT: AtomicU8 = AtomicU8::new(1);
+    let addrs: Vec<SocketAddr> = (0..n)
+        .map(|_| {
+            let ip = Ipv4Addr::new(127, 46, 0, NEXT.fetch_add(1, Ordering::Relaxed));
+            let port = TcpListener::bind((ip, 0)).unwrap();
+            port.local_addr().unwrap()
+        })
+        .collect();
+    addrs
+        .into_iter()
+        .map(|addr| Running {
+            child: server(root)
+                .env("FRAMEIT_BIND", addr.to_string())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+            addr,
+        })
+        .collect()
+}
+
+/// Waits until all of them are healthy, stops them and returns their logs.
+fn healthy_then_stopped(mut servers: Vec<Running>) -> Vec<String> {
+    let limit = Instant::now() + Duration::from_secs(20);
+    let mut results = Vec::new();
+    for s in &mut servers {
+        let mut healthy = healthcheck::check(s.addr, Duration::from_secs(1));
+        while healthy.is_err() && Instant::now() < limit && s.child.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+            healthy = healthcheck::check(s.addr, Duration::from_secs(1));
+        }
+        results.push(healthy);
+    }
+    // All are stopped before anything can panic: a server that is left behind
+    // outlives the test.
+    let mut logs = Vec::new();
+    for s in servers {
+        // Fails when the server is gone, which the status below shows.
+        let _ = kill(Pid::from_raw(s.child.id() as i32), Signal::SIGTERM);
+        let out = s.child.wait_with_output().unwrap();
+        logs.push((out.status, text(&out.stdout)));
+    }
+    for (healthy, (status, log)) in results.iter().zip(&logs) {
+        assert!(healthy.is_ok(), "{healthy:?}, {status}: {log}");
+        assert!(status.success(), "{status}: {log}");
+    }
+    logs.into_iter().map(|(_, log)| log).collect()
+}
+
 /// Starts the server, waits until it is healthy and stops it.
 fn starts(root: &Path) {
-    // A port that was free a moment ago.
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let mut child = server(root)
-        .env("FRAMEIT_BIND", addr.to_string())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let limit = Instant::now() + Duration::from_secs(20);
-    let mut healthy = healthcheck::check(addr, Duration::from_secs(1));
-    while healthy.is_err() && Instant::now() < limit {
-        std::thread::sleep(Duration::from_millis(20));
-        healthy = healthcheck::check(addr, Duration::from_secs(1));
-    }
-    kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
-    let status = child.wait().unwrap();
-    healthy.unwrap();
-    assert!(status.success(), "{status}");
+    healthy_then_stopped(spawn(root, 1));
 }
 
 #[tokio::test]
@@ -669,6 +763,62 @@ async fn a_running_v1_is_not_imported() {
     v1.close().await.unwrap();
     starts(root);
     assert!(dir.join(DB_FILE).exists());
+}
+
+/// As when a container is replaced: the old server and the new one overlap.
+#[test]
+fn servers_started_together_on_an_empty_directory_all_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    for round in 0..20 {
+        healthy_then_stopped(spawn(&tmp.path().join(round.to_string()), 2));
+    }
+}
+
+#[tokio::test]
+async fn servers_started_together_on_a_v1_database_import_it_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    for round in 0..20 {
+        let root = tmp.path().join(round.to_string());
+        let dir = root.join("data");
+        legacy(&dir, "").await;
+
+        let logs = healthy_then_stopped(spawn(&root, 2));
+        // Two imports in the same second would leave one backup.
+        let imports = logs
+            .iter()
+            .filter(|l| l.contains("from FrameIT v1: 3 frames"));
+        assert_eq!(imports.count(), 1, "{logs:?}");
+        let left = files(&dir);
+        let backups = left.iter().filter(|f| f.contains(".v1-backup-"));
+        assert_eq!(backups.count(), 1, "{left:?}");
+        assert_eq!(left.len(), 5, "{left:?}");
+    }
+}
+
+/// The lock is v1's as well, so this takes it the way v1 does, by name.
+#[tokio::test]
+async fn a_server_looks_at_the_databases_only_with_the_startup_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dir) = (tmp.path(), tmp.path().join("data"));
+    std::fs::create_dir(&dir).unwrap();
+    let file = std::fs::File::create(dir.join(".startup.lock")).unwrap();
+    let lock = Flock::lock(file, FlockArg::LockExclusive).unwrap();
+
+    let servers = spawn(root, 1);
+    // The last thing a server does before it needs the lock.
+    let limit = Instant::now() + Duration::from_secs(20);
+    while !dir.join("secret.key").exists() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let made = dir.join(DB_FILE).exists();
+    // Not there when the server started. It is imported only if the server
+    // looks for it after it has the lock.
+    legacy(&dir, "").await;
+    drop(lock);
+    healthy_then_stopped(servers);
+    assert!(!made, "made a database without the lock");
+    assert!(dir.join(MARKER_FILE).exists(), "didn't import");
 }
 
 #[tokio::test]

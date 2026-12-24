@@ -239,6 +239,12 @@ The installer will:
 sudo reboot
 ```
 
+### FrameIT v2
+
+The v2 server, still in development, has its own installer and a Rust agent. It
+replaces the Python agent on a Pi that has one. Installing and removing it is
+described in [crates/frameit-agent/README.md](crates/frameit-agent/README.md#install-on-a-pi).
+
 ### Display orientation
 
 Rotation is configured per-frame from the admin panel (0°, 90°, 180°, 270°). Portrait mode is applied in software — no need to change anything on the Pi itself.

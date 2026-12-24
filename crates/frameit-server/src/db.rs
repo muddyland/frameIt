@@ -41,6 +41,10 @@ impl Db {
     /// Opens (creating if needed) the database at `path` and applies pending
     /// migrations. Safe to call on an existing database: applied migrations
     /// are recorded in `_sqlx_migrations` and skipped.
+    ///
+    /// Not safe in two processes at once while the database is new or has
+    /// migrations to run: `serve` holds the
+    /// [`StartupLock`](crate::startup_lock::StartupLock) around this.
     pub async fn open(path: &Path) -> Result<Self, sqlx::Error> {
         let base = SqliteConnectOptions::from_str("sqlite:")?
             .filename(path)
