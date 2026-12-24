@@ -97,6 +97,10 @@ watch(menuOpen, listen);
 onBeforeUnmount(() => listen(false));
 
 function pickReenroll() {
+  // The clicked item leaves the document when the menu closes, and the
+  // browser drops focus to <body> with it (#48). Hand focus back to the
+  // menu's own button first, as on Escape.
+  menuRoot.value?.querySelector('button')?.focus();
   menuOpen.value = false;
   emit('reenroll', frame);
 }
