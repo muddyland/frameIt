@@ -85,7 +85,7 @@ async function setActive(p: Poster, active: boolean) {
 // ── Inline edit: the banner text, keeping null and "" apart ───────────────
 // One card at a time turns into the form.
 
-const { editingId, formId, buttonId, open, close, closer } = useInlineEdit();
+const { editingId, formId, buttonId, open, close, closer, refocus } = useInlineEdit();
 const editAbove = ref('');
 const editBelow = ref('');
 const editAboveDefault = ref(false);
@@ -120,6 +120,7 @@ async function saveEdit(p: Poster) {
     toasts.failure(e);
   } finally {
     savingEdit.value = false;
+    void refocus();
   }
 }
 
