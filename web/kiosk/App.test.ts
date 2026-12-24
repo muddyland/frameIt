@@ -15,6 +15,19 @@ const MUSIC: Item = {
   artist: 'Band',
 };
 
+type YouTubeEvents = { onReady(): void; onStateChange(e: { data: number }): void; onError(): void };
+let youTube: YouTubeEvents;
+vi.mock('./youtube', async (original) => ({
+  ...(await original<typeof import('./youtube')>()),
+  youTubeFrame: () => document.createElement('div'),
+  loadYouTube: async () => ({
+    Player: function (_: HTMLElement, options: { events: YouTubeEvents }) {
+      youTube = options.events;
+      return { playVideo() {}, pauseVideo() {}, destroy() {}, getDuration: () => 100, getCurrentTime: () => 0 };
+    },
+  }),
+}));
+
 class FakeEventSource {
   static all: FakeEventSource[] = [];
   onopen: (() => void) | null = null;
@@ -257,6 +270,59 @@ describe('what is shown', () => {
     await seconds(0);
     expect(reads('next')).toBe(2);
     expect(find('still').attributes('src')).toBe('/images/b.png');
+  });
+
+  it('a cached trailer that is longer than the 60 s for loading, until 20 s past its end', async () => {
+    item = TRAILER;
+    await open();
+    Object.defineProperty(find('video').element, 'duration', { value: 100, configurable: true });
+    await find('video').trigger('loadedmetadata');
+    await seconds(119);
+    expect(reads('next')).toBe(1);
+    await seconds(1);
+    expect(reads('next')).toBe(2);
+  });
+
+  it('a trailer from YouTube: as long as it says, and the next item when it ends', async () => {
+    item = { ...TRAILER, cached_url: null };
+    await open();
+    youTube.onReady();
+    youTube.onStateChange({ data: 1 });
+    await seconds(119);
+    expect(reads('next')).toBe(1);
+    youTube.onStateChange({ data: 0 });
+    await seconds(0);
+    expect(reads('next')).toBe(2);
+  });
+
+  it.each<[string, Item]>([
+    ['poster', { ...POSTER, url: '/images/ok.png' }],
+    ['cached trailer', TRAILER],
+    ['YouTube trailer', { ...TRAILER, cached_url: null }],
+  ])('a broken item is skipped at once again after a %s that worked', async (kind, works) => {
+    const broken = () => vi.spyOn(HTMLImageElement.prototype, 'decode').mockRejectedValueOnce(new Error('broken'));
+    const answers = [POSTER, works, { ...POSTER, url: '/images/bad.png' }, works];
+    const answer = globalThis.fetch;
+    vi.stubGlobal('fetch', (path: string, init: RequestInit) => {
+      if (path.endsWith('/next')) item = answers.shift()!;
+      return answer(path, init);
+    });
+    broken();
+    await open();
+    expect(reads('next')).toBe(2);
+    if (kind === 'cached trailer') await find('video').trigger('playing');
+    if (kind === 'YouTube trailer') youTube.onStateChange({ data: 1 });
+    broken();
+    await send({ type: 'command', command: 'next' });
+    expect(reads('next')).toBe(4);
+  });
+
+  it('a trailer that YouTube refuses is skipped', async () => {
+    item = { ...TRAILER, cached_url: null };
+    await open();
+    youTube.onError();
+    await seconds(0);
+    expect(reads('next')).toBe(2);
   });
 
   it('an empty library, until there is something', async () => {
