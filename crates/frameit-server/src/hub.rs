@@ -34,8 +34,8 @@ use std::time::Duration;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use frameit_proto::{
     AgentMessage, AptResult, Arch, CLOSE_CREDENTIAL_REJECTED, CLOSE_REPLACED, Call, Cancel,
-    DisplayResult, ErrorBody, ErrorCode, Hello, Method, PROTOCOL, Request, ServerMessage, Welcome,
-    is_printable,
+    DisplayResult, ErrorBody, ErrorCode, Hello, Method, PROTOCOL, Request, ServerMessage,
+    ServiceName, Welcome, is_printable,
 };
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -160,7 +160,7 @@ struct Conn {
     commands: mpsc::UnboundedSender<Command>,
     /// What the agent last said about its display. Kept here so that it is
     /// forgotten with the connection: nobody knows what happens to the display
-    /// while the agent is away.
+    /// while the agent is away. A restart of the kiosk clears it too.
     display_on: Option<bool>,
 }
 
@@ -230,8 +230,8 @@ impl AgentHub {
     }
 
     /// Whether the frame's display is on, from the last `display.*` result on
-    /// the current connection. `None` when no agent is connected or it hasn't
-    /// said.
+    /// the current connection. `None` when no agent is connected, or it hasn't
+    /// said since it connected or last restarted the kiosk.
     pub fn display_on(&self, frame_id: i64) -> Option<bool> {
         self.conns().get(&frame_id)?.display_on
     }
@@ -260,13 +260,23 @@ impl AgentHub {
     /// Runs `call` on the frame's agent and returns the result as the agent
     /// sent it. For methods that don't stream.
     pub async fn call(&self, frame_id: i64, call: Call) -> Result<Value, HubError> {
-        let method = call.method();
         let mut pending = self.start(frame_id, &call, None)?;
         let result = pending.finish().await?.result?;
-        if matches!(method, Method::DisplaySet | Method::DisplayStatus)
-            && let Ok(d) = serde_json::from_value::<DisplayResult>(result.clone())
-        {
-            self.display_reported(frame_id, pending.conn_id, d.on);
+        match &call {
+            Call::DisplaySet(_) | Call::DisplayStatus(_) => {
+                if let Ok(d) = serde_json::from_value::<DisplayResult>(result.clone()) {
+                    self.display_reported(frame_id, pending.conn_id, d.on);
+                }
+            }
+            Call::KioskReload(_) if succeeded(&result) => {
+                self.kiosk_restarted(frame_id, pending.conn_id);
+            }
+            Call::SystemServiceRestart(p)
+                if p.name == ServiceName::FrameitUi && succeeded(&result) =>
+            {
+                self.kiosk_restarted(frame_id, pending.conn_id);
+            }
+            _ => {}
         }
         Ok(result)
     }
@@ -281,6 +291,16 @@ impl AgentHub {
             c.display_on = Some(on);
         }
         self.0.events.publish(Some(frame_id), Event::Display { on });
+    }
+
+    /// Forgets the display's state: the kiosk's new X session lights the screen,
+    /// and the kiosk would stay paused on it if `/config` still said off. No
+    /// event, because the page is restarting and reads `/config` when it loads.
+    fn kiosk_restarted(&self, frame_id: i64, conn_id: u64) {
+        // As above: only the connection that did it.
+        if let Some(c) = self.conns().get_mut(&frame_id).filter(|c| c.id == conn_id) {
+            c.display_on = None;
+        }
     }
 
     /// Starts a streaming `call` on the frame's agent. Dropping the stream
@@ -516,6 +536,12 @@ impl AgentHub {
             }
         }
     }
+}
+
+/// Whether the result of a restart says that it worked. The agent answers
+/// without an error when `systemctl` fails, and says so in `ok`.
+fn succeeded(result: &Value) -> bool {
+    result.get("ok") == Some(&Value::Bool(true))
 }
 
 /// How a connection ended.
@@ -809,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn a_late_answer_does_not_set_the_next_connections_display() {
+    fn a_late_answer_does_not_change_the_next_connections_display() {
         let hub = AgentHub::new(HubOptions::default(), EventBus::default());
         let connect = || hub.register(1, Arch::Arm, mpsc::unbounded_channel().0);
         let old = connect();
@@ -820,8 +846,13 @@ mod tests {
         hub.display_reported(1, old.id, false);
         assert_eq!(hub.display_on(1), None, "an answer from the old connection");
         hub.display_reported(1, new.id, false);
+        let old_id = old.id;
         drop(old);
         assert_eq!(hub.display_on(1), Some(false), "the old one's cleanup");
+        hub.kiosk_restarted(1, old_id);
+        assert_eq!(hub.display_on(1), Some(false), "a restart on the old one");
+        hub.kiosk_restarted(1, new.id);
+        assert_eq!(hub.display_on(1), None, "a restart on this one");
         drop(new);
         assert_eq!(hub.display_on(1), None);
     }

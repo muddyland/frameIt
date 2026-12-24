@@ -147,7 +147,9 @@ The connection handling and its limits are in `src/hub.rs`.
   frame count as online, but it does take a turn in the frame's rotation.
 - `/config` returns `frame_id`, `name`, `rotation`, `interval_seconds` and
   `display_on`. That is the last display state the frame's agent reported, and
-  `true` when there is none or the agent is disconnected.
+  `true` when there is none or the agent is disconnected. A restart of the kiosk
+  (`kiosk.reload`, or `system.service_restart` of `frameit-ui`) makes the state
+  unknown, so it is `true` again until the next report.
 - `/next` returns one of the types `poster`, `trailer`, `now_playing` or
   `empty`. The rules are in `src/selection.rs`.
 - `/events` is a stream of server-sent events whose data is JSON with a `type`:
