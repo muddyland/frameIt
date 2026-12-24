@@ -171,6 +171,9 @@ printf '%s\n' "$NEW" >"$NEWDIR/VERSION"
 docker cp "$NEWDIR/." "$SERVER:/app/agent-bin/"
 docker restart "$SERVER" >/dev/null
 wait_for "the server" 90 docker exec "$SERVER" /app/frameit-server healthcheck
+# The restart drops the agent's connection and it reconnects on its own
+# backoff; offering the update before it is back earns a 503 "agent offline".
+wait_for "the agent to reconnect after the restart" 60 check connected "$FRAME"
 check agent-update "$FRAME"
 wait_for "the agent to exit for its restart" 30 \
     sh -c "! docker exec '$PI' pgrep -f 'frameit-agent run' >/dev/null"
