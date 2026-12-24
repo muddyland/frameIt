@@ -215,6 +215,29 @@ describe('enrollment', () => {
     expect(get('expiry').text()).toContain('Used');
   });
 
+  it('hands keyboard focus back to the menu button when re-enrolling', async () => {
+    await open({ 'POST /enrollment-tokens': () => created() });
+    await label('More for Hallway').trigger('click');
+    // Where a keyboard user's focus is: on the menu item they are about to
+    // press. The item leaves the document when the menu closes.
+    wrapper.get<HTMLButtonElement>('[data-test="reenroll"]').element.focus();
+    // What the browser has focused at the moment the dialog opens. Without
+    // the focus hand-back that is the removed item or the body, and closing
+    // the dialog then leaves the keyboard user at the top of the page.
+    const focusedAtOpen: (Element | null)[] = [];
+    const realShowModal = HTMLDialogElement.prototype.showModal;
+    const spy = vi
+      .spyOn(HTMLDialogElement.prototype, 'showModal')
+      .mockImplementation(function (this: HTMLDialogElement) {
+        focusedAtOpen.push(document.activeElement);
+        return realShowModal.call(this);
+      });
+    await click('reenroll');
+    spy.mockRestore();
+    expect(focusedAtOpen).toHaveLength(1);
+    expect(focusedAtOpen[0]).toBe(label('More for Hallway').element);
+  });
+
   it('lists the tokens and revokes an unused one', async () => {
     let list = [
       token({ frame_id: 1 }),
