@@ -1,0 +1,185 @@
+#!/bin/bash
+# End-to-end test of the v2 stack (ci/e2e.yml, job e2e:v2): the pushed image,
+# the real installer and the real agent on fake Pis (ci/e2e_pi.sh), the kiosk
+# page in Chromium (ci/e2e_kiosk.mjs), and agent.update to a rebuilt binary.
+#
+#   ci/e2e_test.sh <v2 image>
+#
+# Needs a Docker daemon (the job's dind) and the repository checkout for the
+# helper scripts. Containers, the network and the data volume go away at the
+# end; the job's after_script removes whatever survives a failure.
+set -Eeuo pipefail
+
+IMAGE=${1:?usage: ci/e2e_test.sh <v2 image>}
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/.." && pwd)
+NET=e2e-net
+SERVER=e2e-server
+DATA=e2e-data
+PI=e2e-pi
+PI_CONF=e2e-pi-conf
+PI_WIFI=e2e-pi-wifi
+BASE=http://frameit-e2e:5000
+EXPECT=""
+NEW=""
+API=""
+
+section() { printf '\n── %s ──\n' "$*"; }
+ok() { echo "  ok: $*"; }
+
+cleanup() {
+    docker rm -f "$SERVER" "$PI" "$PI_CONF" "$PI_WIFI" e2e-rebuild e2e-browser >/dev/null 2>&1 || true
+    docker network rm "$NET" >/dev/null 2>&1 || true
+    docker volume rm "$DATA" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'dump; echo "e2e failed at line $LINENO" >&2' ERR
+
+dump() {
+    for c in "$SERVER" "$PI" "$PI_CONF" "$PI_WIFI"; do
+        docker logs --tail 30 "$c" 2>&1 | sed "s|^|[$c] |" || true
+    done
+    docker exec "$PI" sh -c 'tail -n 30 /tmp/agent.log /tmp/e2e-calls 2>/dev/null' 2>&1 |
+        sed 's|^|[pi] |' || true
+}
+
+wait_for() { # <what> <seconds> <command...>
+    local what=$1 limit=$2 i
+    shift 2
+    for ((i = 0; i < limit * 2; i++)); do
+        if "$@" >/dev/null 2>&1; then return 0; fi
+        sleep 0.5
+    done
+    echo "timed out after ${limit}s waiting for $what" >&2
+    return 1
+}
+
+check() { # <phase> <frame>
+    docker exec -i -e E2E_PHASE="$1" -e FRAME_ID="$2" -e E2E_API="$API" \
+        -e EXPECT_VERSION="$EXPECT" -e NEW_VERSION="$NEW" \
+        "$SERVER" python - <"$HERE/e2e_checks.py"
+}
+
+frame_of() { # <container>
+    docker exec "$1" sh -c \
+        'grep -oE "\"frame_id\": *[0-9]+" /var/lib/frameit-agent/state.json | grep -oE "[0-9]+$"'
+}
+
+pi_up() { # <container> <mode> <enrollment token> — a fake Pi with the
+          # installer done; the agent starts here too, so a failed setup
+          # still leaves logs behind. NO_PROXY: the Pi talks to the server by
+          # its network alias; an egress proxy in front of the daemon must not
+          # intercept that.
+    docker run -d --name "$1" --network "$NET" \
+        -e NO_PROXY=frameit-e2e,127.0.0.1,localhost -e no_proxy=frameit-e2e,127.0.0.1,localhost \
+        debian:trixie sleep infinity >/dev/null
+    docker cp "$HERE/e2e_pi.sh" "$1:/tmp/e2e_pi.sh"
+    docker exec -e E2E_MODE="$2" -e SERVER_BASE="$BASE" -e FRAMEIT_TOKEN=*** "$1" \
+        bash /tmp/e2e_pi.sh
+    docker exec -d "$1" sh -c \
+        'runuser -u pi -- /opt/frameit-agent/frameit-agent run >>/tmp/agent.log 2>&1'
+}
+
+section "server and seed"
+docker network create "$NET" >/dev/null
+docker run -d --name "$SERVER" --network "$NET" --network-alias frameit-e2e \
+    -v "$DATA:/frameit/config" -e FRAMEIT_DISABLE_WORKERS=true "$IMAGE" >/dev/null
+wait_for "the server" 90 docker exec "$SERVER" /app/frameit-server healthcheck
+EXPECT=$(docker exec "$SERVER" cat /app/agent-bin/VERSION | tr -d '[:space:]')
+SETUP=$(docker exec -i "$SERVER" python - <"$HERE/e2e_setup.py")
+# An enrollment token works once, so the seed makes one per fake Pi.
+mapfile -t ENROLLS < <(grep -oE '[0-9a-f]{64}' <<<"$SETUP")
+API=$(grep -oE '"api_token": *"[^"]*"' <<<"$SETUP" | cut -d'"' -f4)
+[[ ${#ENROLLS[@]} -eq 3 && -n "$API" ]] || {
+    echo "setup output unusable: $SETUP" >&2
+    exit 1
+}
+ok "server up, admin and content seeded, agent version $EXPECT"
+
+section "fake Pi: real installer, real agent"
+pi_up "$PI" main "${ENROLLS[0]}"
+FRAME=$(frame_of "$PI")
+wait_for "the agent to connect" 60 check connected "$FRAME"
+check connected "$FRAME"
+check apt "$FRAME"
+check display "$FRAME"
+
+section "conffile and wifi Pis, in parallel"
+pi_up "$PI_CONF" conf "${ENROLLS[1]}" &
+CONF_PID=$!
+pi_up "$PI_WIFI" wifi "${ENROLLS[2]}" &
+WIFI_PID=$!
+wait_for "the conffile Pi to enroll" 120 docker exec "$PI_CONF" test -s /var/lib/frameit-agent/state.json
+FRAME_CONF=$(frame_of "$PI_CONF")
+wait_for "the conffile agent to connect" 60 check connected "$FRAME_CONF"
+wait_for "the wifi Pi to enroll" 120 docker exec "$PI_WIFI" test -s /var/lib/frameit-agent/state.json
+FRAME_WIFI=$(frame_of "$PI_WIFI")
+wait_for "the wifi agent to connect" 60 check connected "$FRAME_WIFI"
+wait "$CONF_PID" "$WIFI_PID"
+
+section "kiosk in Chromium"
+KIOSK_URL=$(docker exec "$PI" cat /var/lib/frameit-agent/kiosk-url)
+[[ -n "$KIOSK_URL" ]] || { echo "the agent wrote no kiosk url" >&2; exit 1; }
+set -- -f "$HERE/kiosk-browser.Dockerfile" --build-arg SMOKE=e2e_kiosk.mjs
+if [[ -n "${NPM_CONFIG_REGISTRY:-}" ]]; then
+    set -- "$@" --build-arg "NPM_CONFIG_REGISTRY=$NPM_CONFIG_REGISTRY"
+fi
+docker build "$@" --tag e2e-browser "$HERE" >/dev/null
+docker run --rm --network "container:$SERVER" \
+    -e KIOSK_URL="$KIOSK_URL" -e API_TOKEN="$API" -e FRAME_ID="$FRAME" e2e-browser
+
+section "apt.upgrade keeps the local conffile"
+check apt-upgrade "$FRAME_CONF"
+docker exec "$PI_CONF" sh -c '
+    audit=$(dpkg --audit)
+    [ -z "$audit" ] || { echo "dpkg --audit is not empty: $audit"; exit 1; }
+    kept=$(cat /etc/frameit-conf-test.conf)
+    [ "$kept" = "local = kept-by-pi" ] || { echo "the conffile was not kept: $kept"; exit 1; }
+    dpkg-query -W frameit-conf-test
+    dpkg-query -W frameit-conf-test | grep -qE "^frameit-conf-test[[:space:]]+2$"
+'
+ok "dpkg --audit empty, conffile kept, package at version 2"
+
+section "wifi.connect times out under real sudo"
+check wifi-timeout "$FRAME_WIFI"
+HELPER_PID=$(docker exec "$PI_WIFI" cat /run/frameit-wifi-pid)
+wait_for "the helper's root pid to be gone" 15 docker exec "$PI_WIFI" test ! -e "/proc/$HELPER_PID"
+ok "root pid $HELPER_PID gone within the grace period"
+
+section "agent.update to a rebuilt binary"
+docker run -d --name e2e-rebuild -v e2e-cargo-home:/usr/local/cargo/registry -w /src \
+    rust:1.100.1-slim-trixie sleep 3600 >/dev/null
+if [[ -n "${CARGO_SPARSE_MIRROR:-}" ]]; then
+    docker exec e2e-rebuild sh -c \
+        'mkdir -p /usr/local/cargo && printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"%s\"\n" "$1" > /usr/local/cargo/config.toml' _ "$CARGO_SPARSE_MIRROR"
+fi
+tar -czf - -C "$REPO" Cargo.toml Cargo.lock rust-toolchain.toml crates |
+    docker exec -i e2e-rebuild tar -xzf - -C /src
+# Stripped: the server publishes what it is handed over the releases API and
+# refuses anything over 32 MiB; a debug agent with debug info is 100+.
+docker exec -e FRAMEIT_AGENT_GIT_SHA=e2e-update -e CARGO_PROFILE_DEV_DEBUG=0 \
+    -e CARGO_TERM_COLOR=never e2e-rebuild \
+    sh -c 'cargo build --locked -p frameit-agent && strip /src/target/debug/frameit-agent'
+NEW=$(docker exec e2e-rebuild /src/target/debug/frameit-agent version)
+[[ "$NEW" == *+e2e-update ]] || { echo "the rebuilt agent prints $NEW" >&2; exit 1; }
+NEWDIR=$(mktemp -d)
+docker cp e2e-rebuild:/src/target/debug/frameit-agent "$NEWDIR/frameit-agent-linux-amd64"
+SIZE=$(stat -c%s "$NEWDIR/frameit-agent-linux-amd64")
+((SIZE < 32 * 1024 * 1024)) || { echo "the rebuilt agent is $SIZE bytes, over the 32 MiB limit" >&2; exit 1; }
+printf '%s\n' "$NEW" >"$NEWDIR/VERSION"
+(cd "$NEWDIR" && sha256sum frameit-agent-linux-amd64 >SHA256SUMS)
+docker cp "$NEWDIR/." "$SERVER:/app/agent-bin/"
+docker restart "$SERVER" >/dev/null
+wait_for "the server" 90 docker exec "$SERVER" /app/frameit-server healthcheck
+check agent-update "$FRAME"
+wait_for "the agent to exit for its restart" 30 \
+    sh -c "! docker exec '$PI' pgrep -f 'frameit-agent run' >/dev/null"
+docker exec -d "$PI" sh -c \
+    'runuser -u pi -- /opt/frameit-agent/frameit-agent run >>/tmp/agent.log 2>&1'
+wait_for "the reconnected agent" 60 check updated "$FRAME"
+check updated "$FRAME"
+[[ $(docker exec "$PI" /opt/frameit-agent/frameit-agent version) == "$NEW" ]]
+ok "the Pi runs $NEW"
+
+echo
+echo "e2e ok"
