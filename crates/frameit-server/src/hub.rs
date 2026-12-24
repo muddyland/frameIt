@@ -286,11 +286,12 @@ impl AgentHub {
     /// the last event, and a kiosk that has the event finds it in `/config`.
     fn display_reported(&self, frame_id: i64, conn_id: u64, on: bool) {
         let mut conns = self.conns();
-        // An answer that outlived its connection says nothing about the next.
+        // An answer that outlived its connection says nothing about the next, and
+        // `/config` wouldn't agree with its event.
         if let Some(c) = conns.get_mut(&frame_id).filter(|c| c.id == conn_id) {
             c.display_on = Some(on);
+            self.0.events.publish(Some(frame_id), Event::Display { on });
         }
-        self.0.events.publish(Some(frame_id), Event::Display { on });
     }
 
     /// Forgets the display's state: the kiosk's new X session lights the screen,
@@ -344,8 +345,8 @@ impl AgentHub {
     }
 
     fn conns(&self) -> MutexGuard<'_, HashMap<i64, Conn>> {
-        // Every update is a single insert or remove, so a panic elsewhere
-        // can't have left the map half changed.
+        // Every update is a single insert or remove, or sets one field of an
+        // entry, so a panic elsewhere can't have left the map half changed.
         self.0.conns.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -784,6 +785,7 @@ pub async fn shutdown_on(signal: impl Future<Output = ()>, hub: AgentHub) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
 
     #[test]
     fn default_limits_are_the_contract() {
@@ -836,16 +838,24 @@ mod tests {
 
     #[test]
     fn a_late_answer_does_not_change_the_next_connections_display() {
-        let hub = AgentHub::new(HubOptions::default(), EventBus::default());
+        let events = EventBus::default();
+        let mut kiosk = events.subscribe(1);
+        // What the kiosk has been sent since the last look, if anything.
+        let mut event = || kiosk.recv().now_or_never().flatten();
+        let off = Some(Event::Display { on: false });
+        let hub = AgentHub::new(HubOptions::default(), events);
         let connect = || hub.register(1, Arch::Arm, mpsc::unbounded_channel().0);
         let old = connect();
         hub.display_reported(1, old.id, false);
         assert_eq!(hub.display_on(1), Some(false));
+        assert_eq!(event(), off);
         let new = connect();
         assert_eq!(hub.display_on(1), None);
         hub.display_reported(1, old.id, false);
         assert_eq!(hub.display_on(1), None, "an answer from the old connection");
+        assert_eq!(event(), None, "the kiosk isn't told what /config denies");
         hub.display_reported(1, new.id, false);
+        assert_eq!(event(), off);
         let old_id = old.id;
         drop(old);
         assert_eq!(hub.display_on(1), Some(false), "the old one's cleanup");
@@ -853,8 +863,11 @@ mod tests {
         assert_eq!(hub.display_on(1), Some(false), "a restart on the old one");
         hub.kiosk_restarted(1, new.id);
         assert_eq!(hub.display_on(1), None, "a restart on this one");
+        let new_id = new.id;
         drop(new);
         assert_eq!(hub.display_on(1), None);
+        hub.display_reported(1, new_id, false);
+        assert_eq!(event(), None, "an answer after the last connection closed");
     }
 
     #[test]
