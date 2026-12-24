@@ -6,7 +6,7 @@
 #   ci/e2e_test.sh <v2 image>
 #
 # Needs a Docker daemon (the job's dind) and the repository checkout for the
-# helper scripts. Containers, the network and the data volume go away at the
+# helper scripts. Containers, the network and the volumes go away at the
 # end; the job's after_script removes whatever survives a failure.
 set -Eeuo pipefail
 
@@ -28,9 +28,9 @@ section() { printf '\n── %s ──\n' "$*"; }
 ok() { echo "  ok: $*"; }
 
 cleanup() {
-    docker rm -f "$SERVER" "$PI" "$PI_CONF" "$PI_WIFI" e2e-rebuild e2e-browser >/dev/null 2>&1 || true
+    docker rm -fv "$SERVER" "$PI" "$PI_CONF" "$PI_WIFI" e2e-rebuild e2e-browser >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
-    docker volume rm "$DATA" >/dev/null 2>&1 || true
+    docker volume rm "$DATA" e2e-cargo-home >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 trap 'dump; echo "e2e failed at line $LINENO" >&2' ERR
