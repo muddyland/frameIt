@@ -236,7 +236,8 @@ pub async fn patch(
         }
         let after = q.bind(id).fetch_one(&mut *tx).await?;
         tx.commit().await?;
-        // Only what `/config` returns. What to show next is asked for anyway.
+        // Only for what changes the picture. `/config` returns the name too, but
+        // the kiosk doesn't show it. What to show next is asked for anyway.
         if before != after {
             state.events.publish(Some(id), Event::Config);
         }

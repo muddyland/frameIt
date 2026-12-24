@@ -123,6 +123,9 @@ impl Kiosk {
 }
 
 /// `GET /api/kiosk/{id}/config`. A `config` event means: read this again.
+///
+/// `display_on` is `true` when it isn't known: a kiosk that plays to a dark
+/// screen does less harm than one that stays paused on a lit one.
 pub async fn config(kiosk: Kiosk, State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let row: Option<(Option<String>, i64, i64)> =
         sqlx::query_as("SELECT name, rotation, interval_seconds FROM frame WHERE id = ?")
@@ -136,6 +139,7 @@ pub async fn config(kiosk: Kiosk, State(state): State<AppState>) -> ApiResult<Js
         "name": name,
         "rotation": rotation,
         "interval_seconds": interval_seconds,
+        "display_on": state.hub.display_on(kiosk.frame_id).unwrap_or(true),
     })))
 }
 

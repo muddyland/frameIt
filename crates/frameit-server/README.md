@@ -136,7 +136,9 @@ The connection handling and its limits are in `src/hub.rs`.
   (`X-Frame-Token` or `?t=`) or an admin session or API token, for a preview. A
   wrong token is a 401 even with an admin session. A preview doesn't make the
   frame count as online, but it does take a turn in the frame's rotation.
-- `/config` returns `frame_id`, `name`, `rotation` and `interval_seconds`.
+- `/config` returns `frame_id`, `name`, `rotation`, `interval_seconds` and
+  `display_on`. That is the last display state the frame's agent reported, and
+  `true` when there is none or the agent is disconnected.
 - `/next` returns one of the types `poster`, `trailer`, `now_playing` or
   `empty`. The rules are in `src/selection.rs`.
 - `/events` is a stream of server-sent events whose data is JSON with a `type`:
