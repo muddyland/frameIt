@@ -74,7 +74,7 @@ pi_up() { # <container> <mode> <enrollment token> — a fake Pi with the
         -e NO_PROXY=frameit-e2e,127.0.0.1,localhost -e no_proxy=frameit-e2e,127.0.0.1,localhost \
         debian:trixie sleep infinity >/dev/null
     docker cp "$HERE/e2e_pi.sh" "$1:/tmp/e2e_pi.sh"
-    docker exec -e E2E_MODE="$2" -e SERVER_BASE="$BASE" -e FRAMEIT_TOKEN=*** "$1" \
+    docker exec -e E2E_MODE="$2" -e SERVER_BASE="$BASE" -e FRAMEIT_TOKEN="$3" "$1" \
         bash /tmp/e2e_pi.sh
     docker exec -d "$1" sh -c \
         'runuser -u pi -- /opt/frameit-agent/frameit-agent run >>/tmp/agent.log 2>&1'

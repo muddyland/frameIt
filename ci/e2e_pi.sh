@@ -2,7 +2,7 @@
 # Runs inside each fake Pi (debian:trixie) of the end-to-end test (ci/e2e.yml
 # via ci/e2e_test.sh): the machine the real installer meets.
 #
-#   E2E_MODE=main|conf|wifi  SERVER_BASE=<url>  FRAMEIT_TOKEN=***
+#   E2E_MODE=main|conf|wifi  SERVER_BASE=<url>  FRAMEIT_TOKEN=<token>
 #
 # Real: sudo, visudo, the installer, the enrollment. Stubbed, logging every
 # argv and printing canned output: apt-get, systemctl, xset, nmcli, reboot.
