@@ -167,11 +167,11 @@ export function createPlayer(fetchNext: (signal: AbortSignal) => Promise<Item>) 
   }
 
   /**
-   * The server is back, and nobody knows what it said meanwhile. A trailer that
-   * is playing may finish; anything else could stay for up to a day.
+   * The event stream is open, and nobody knows what it would have said before. A
+   * trailer that is playing may finish; anything else could stay for up to a day.
    */
   function catchUp() {
-    if (!request && (done || shown.value?.item.type !== 'trailer')) void next();
+    if (done || shown.value?.item.type !== 'trailer') void next();
   }
 
   /** Clears the screen and stops asking, until `next`. */
@@ -179,6 +179,7 @@ export function createPlayer(fetchNext: (signal: AbortSignal) => Promise<Item>) 
     halt();
     done = true;
     stale = true;
+    paused.value = false;
     shown.value = null;
   }
 

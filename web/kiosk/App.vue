@@ -99,12 +99,10 @@ function stillFailed() {
           @shown="kiosk.player.started(turn)"
           @failed="stillFailed"
         />
-        <template
-          v-if="trailer"
-          :key="turn"
-        >
+        <template v-if="trailer">
           <TrailerVideo
             v-if="trailer.cached_url"
+            :key="`file-${turn}`"
             :src="trailer.cached_url"
             :paused="paused"
             @started="kiosk.player.started(turn)"
@@ -114,6 +112,7 @@ function stillFailed() {
           />
           <TrailerYouTube
             v-else
+            :key="`youtube-${turn}`"
             :video-id="trailer.youtube_id"
             :paused="paused"
             @started="kiosk.player.started(turn)"

@@ -6,6 +6,13 @@ import { connect } from './connection';
 import { reloadKiosk } from './location';
 import { createPlayer } from './player';
 
+/**
+ * The first item waits this long for the event stream. Asked for earlier, it
+ * could miss an event: music that starts just then would stay unnoticed for a
+ * whole interval.
+ */
+export const STREAM_WAIT_MS = 3000;
+
 export function startKiosk(frameId: number, token: string | null) {
   const api = kioskApi(frameId, token);
   const player = createPlayer(api.next);
@@ -13,9 +20,10 @@ export function startKiosk(frameId: number, token: string | null) {
   const online = ref(true);
   /** Why the server refuses this page, if it does. */
   const refused = ref<Refused['status'] | null>(null);
+  /** The frame's display is not the one a preview is on. */
+  const setDisplay = (on: boolean) => player.setDisplay(on || token === null);
   let running = false;
-  /** Nothing has failed since the first `/next`, so no event can have been missed. */
-  let unbroken = false;
+  let first: ReturnType<typeof setTimeout> | undefined;
 
   function onEvent(event: KioskEvent) {
     switch (event.type) {
@@ -30,7 +38,7 @@ export function startKiosk(frameId: number, token: string | null) {
         player.next();
         break;
       case 'display':
-        player.setDisplay(event.on);
+        setDisplay(event.on);
         break;
     }
   }
@@ -41,30 +49,32 @@ export function startKiosk(frameId: number, token: string | null) {
       refused.value = null;
       rotation.value = config.rotation;
       player.setIntervalSeconds(config.interval_seconds);
-      player.setDisplay(config.display_on);
+      setDisplay(config.display_on);
       // Doesn't wait for the stream: posters change without it, too.
       if (running) return;
       running = true;
-      unbroken = true;
-      player.next();
+      // Normally the stream opens first. Something behind a proxy that blocks
+      // it still gets its pictures.
+      first = setTimeout(player.next, STREAM_WAIT_MS);
     },
     event: onEvent,
     open() {
-      if (!unbroken) player.catchUp();
-      unbroken = true;
+      clearTimeout(first);
+      player.catchUp();
     },
     down(reason) {
       online.value = false;
-      unbroken = false;
       if (!(reason instanceof Refused)) return;
       refused.value = reason.status;
       running = false;
+      clearTimeout(first);
       player.stop();
     },
   });
 
   function stop() {
     connection.stop();
+    clearTimeout(first);
     player.stop();
   }
 

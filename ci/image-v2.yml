@@ -71,6 +71,9 @@ build:image:v2:
           - Dockerfile.v2.dockerignore
           - ci/cross_libs.py
           - ci/image-v2.yml
+          - ci/kiosk-browser.Dockerfile
+          - ci/kiosk_seed.py
+          - ci/kiosk_smoke.mjs
           - ci/smoke_v2.py
           - ci/ytdlp-requirements.txt
           - ci/zigbuild-requirements.txt
@@ -166,6 +169,28 @@ build:image:v2:
       '
       docker rm -fv qemu >/dev/null
 
+    # ── Smoke test 4: the kiosk page in Chromium ──
+    - |
+      set -eu
+      set -- -f ci/kiosk-browser.Dockerfile
+      if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then
+        set -- "$@" --build-arg "NPM_CONFIG_REGISTRY=$NPM_CONFIG_REGISTRY"
+      fi
+      docker build --quiet "$@" --tag kiosk-browser ci
+      # Without workers, nothing tries to download the seeded trailer.
+      docker run -d --name kiosk --read-only --tmpfs /tmp --cap-drop ALL \
+        --security-opt no-new-privileges -e FRAMEIT_DISABLE_WORKERS=true "$IMAGE" >/dev/null
+      ok=""
+      for i in $(seq 30); do
+        if docker exec kiosk /app/frameit-server healthcheck; then ok=1; break; fi
+        sleep 1
+      done
+      if [ -z "$ok" ]; then docker logs kiosk; exit 1; fi
+      seed=$(docker exec kiosk python -c "$(cat ci/kiosk_seed.py)")
+      docker run --rm --network container:kiosk --shm-size 512m -e SEED="$seed" kiosk-browser \
+        || { docker logs kiosk; exit 1; }
+      docker rm -fv kiosk >/dev/null
+
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
     - docker push "$IMAGE"
     - |
@@ -175,7 +200,7 @@ build:image:v2:
         grep -Eq "Platform: +$p\$" manifest.txt || { echo "$p is not in the pushed manifest"; exit 1; }
       done
   after_script:
-    - docker rm -fv smoke arm64 qemu >/dev/null 2>&1 || true
+    - docker rm -fv smoke arm64 qemu kiosk >/dev/null 2>&1 || true
 
 # yt-dlp is unpinned because YouTube breaks old versions, so a new one can also
 # break the image. This builds the image with today's yt-dlp (the job's Docker
