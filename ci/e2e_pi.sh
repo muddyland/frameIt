@@ -26,7 +26,7 @@ trap 'echo "line $LINENO: exit $?" >&2' ERR
 # ── the machine ──────────────────────────────────────────────────────────────
 apt-get update -qq >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-    sudo curl ca-certificates >/dev/null 2>&1
+    sudo curl ca-certificates procps >/dev/null 2>&1
 # On a Pi, udev's package has created this one; here apt-get is real at first.
 groupadd -f --system input
 useradd -m pi
