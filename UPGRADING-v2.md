@@ -64,12 +64,12 @@ Use the same user name and password as before.
 ## 6. Run the installer on every Pi
 
 The frames are listed, but without an agent, until the v2 installer has run on
-their Pi. For each frame, make an enrollment token **for that frame** (re-enroll).
-The frame then keeps its id, name and settings. A token that isn't for a frame
-makes a new one.
+their Pi. In the admin UI, open **Frames**. For each frame, open the menu (⋮),
+choose **Re-enroll this frame** and generate a token. The frame then keeps its id,
+name and settings. A token from **Add frame** makes a new frame instead.
 
-Until the admin UI has this, use the API, with an API token from
-`POST /api/api-tokens`. `GET /api/frames` lists the ids.
+The same through the API, with an API token from `POST /api/api-tokens`.
+`GET /api/frames` lists the ids.
 
 ```bash
 curl -X POST https://your-server/api/enrollment-tokens \
@@ -77,7 +77,7 @@ curl -X POST https://your-server/api/enrollment-tokens \
   -H "Content-Type: application/json" -d '{"frame_id": 1}'
 ```
 
-The answer has an `install_command`. Run that on the frame's Pi within 24 hours.
+Run the install command (`install_command` in the API's answer) on the frame's Pi within 24 hours.
 
 ## Going back to v1
 

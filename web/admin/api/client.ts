@@ -17,12 +17,24 @@ export class ApiError extends Error {
   readonly status: number;
   /** Seconds from `Retry-After`, on a 429. */
   readonly retryAfter: number | null;
+  /**
+   * The body's `code`, when the server sent one: the agent relay marks a
+   * refused command with it (`busy`, `failed`, …), and the UI words those
+   * cases its own way.
+   */
+  readonly code: string | null;
 
-  constructor(status: number, detail: string, retryAfter: number | null = null) {
+  constructor(
+    status: number,
+    detail: string,
+    retryAfter: number | null = null,
+    code: string | null = null,
+  ) {
     super(detail);
     this.name = 'ApiError';
     this.status = status;
     this.retryAfter = retryAfter;
+    this.code = code;
   }
 }
 
@@ -257,17 +269,25 @@ function abortError(signal: AbortSignal): unknown {
 
 async function toApiError(res: Response): Promise<ApiError> {
   let detail: string | null = null;
+  let code: string | null = null;
   try {
     const body: unknown = await res.json();
-    if (typeof body === 'object' && body !== null && 'detail' in body) {
-      if (typeof body.detail === 'string' && body.detail !== '') detail = body.detail;
+    if (typeof body === 'object' && body !== null) {
+      const record = body as Record<string, unknown>;
+      if (typeof record.detail === 'string' && record.detail !== '') detail = record.detail;
+      if (typeof record.code === 'string' && record.code !== '') code = record.code;
     }
   } catch {
     // Not ours (a proxy's HTML error page): the status is all there is to say.
   }
   const retry = res.headers.get('Retry-After');
   const seconds = retry !== null && /^\d{1,9}$/.test(retry) ? Number(retry) : null;
-  return new ApiError(res.status, detail ?? `The server answered with an error (${res.status})`, seconds);
+  return new ApiError(
+    res.status,
+    detail ?? `The server answered with an error (${res.status})`,
+    seconds,
+    code,
+  );
 }
 
 export const api = new ApiClient();

@@ -3,12 +3,24 @@ import { ref } from 'vue';
 
 import { api, ApiError } from '../api/client';
 import type { DashboardSummary, Frame, Settings } from '../api/types';
+import { sleep } from '../sleep';
 
 const DEFAULT_REFRESH_SECONDS = 30;
 /** The server's own lower bound for `dashboard_refresh_seconds`. */
 const MIN_REFRESH_SECONDS = 5;
 /** Without a limit, one hung request would end the polling for good. */
 const POLL_TIMEOUT_MS = 15_000;
+
+/** A change to one frame; the keys left out keep their value (`PATCH /frames/{id}`, #11). */
+export interface FrameChanges {
+  name?: string | null;
+  rotation?: number;
+  interval_seconds?: number;
+  content_mode?: 'pool' | 'pinned';
+  pinned_type?: 'poster' | 'trailer' | null;
+  pinned_id?: number | null;
+  show_now_playing?: boolean;
+}
 
 /** The frames and the dashboard summary, polled while a view that shows them is open. */
 export const useFramesStore = defineStore('frames', () => {
@@ -26,9 +38,12 @@ export const useFramesStore = defineStore('frames', () => {
   let seq = 0;
   /** The highest refresh number whose answer has been written to the store. */
   let applied = 0;
+  /** Counts the changes made here, so a refresh can tell that one happened while it ran. */
+  let changes = 0;
 
-  async function refresh(signal?: AbortSignal) {
+  async function refresh(signal?: AbortSignal): Promise<void> {
     const n = ++seq;
+    const before = changes;
     const opts = { signal, timeoutMs: POLL_TIMEOUT_MS };
     const [f, s] = await Promise.allSettled([
       api.get<Frame[]>('/frames', opts),
@@ -38,6 +53,7 @@ export const useFramesStore = defineStore('frames', () => {
     // A newer refresh has already answered; this one is stale and must not
     // overwrite the store (or mark stale data as fresh via `updatedAt`).
     if (n < applied) return;
+    if (before !== changes) return refresh(signal);
     applied = n;
     if (f.status === 'fulfilled') {
       frames.value = f.value;
@@ -85,20 +101,51 @@ export const useFramesStore = defineStore('frames', () => {
     running = null;
   }
 
-  return { frames, summary, error, updatedAt, refresh, start, stop };
-});
+  // ── Changes (#11) ────────────────────────────────────────────────────────
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener('abort', done);
-  });
-}
+  /**
+   * Applies a change the server has confirmed. Refreshes already in flight may
+   * have been answered before it, so they ask again (see `refresh`): a slow
+   * poll must not bring a deleted frame back.
+   */
+  function change(edit: (list: Frame[]) => Frame[]) {
+    changes += 1;
+    if (frames.value) frames.value = edit(frames.value);
+  }
+
+  /** Changes one frame; the list takes the server's answer. */
+  async function patchFrame(id: number, changed: FrameChanges): Promise<Frame> {
+    const updated = await api.patch<Frame>(`/frames/${id}`, changed);
+    change((list) => list.map((f) => (f.id === id ? updated : f)));
+    return updated;
+  }
+
+  async function deleteFrame(id: number): Promise<void> {
+    await api.delete(`/frames/${id}`);
+    change((list) => list.filter((f) => f.id !== id));
+  }
+
+  /** Puts the default settings on every frame; answers how many there are. */
+  async function applyDefaults(): Promise<number> {
+    const { updated } = await api.post<{ updated: number }>('/frames/apply-defaults');
+    changes += 1;
+    await refresh();
+    return updated;
+  }
+
+  return {
+    frames,
+    summary,
+    error,
+    updatedAt,
+    refresh,
+    start,
+    stop,
+    patchFrame,
+    deleteFrame,
+    applyDefaults,
+  };
+});
 
 function message(e: unknown): string {
   return e instanceof ApiError ? e.message : String(e);

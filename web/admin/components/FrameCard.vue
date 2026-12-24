@@ -1,6 +1,17 @@
 <script setup lang="ts">
-import { Clock, Film, Gauge, RotateCw, Settings, SkipForward } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import {
+  Clock,
+  Cpu,
+  Film,
+  Gauge,
+  MoreVertical,
+  RefreshCw,
+  RotateCw,
+  Settings,
+  SkipForward,
+  Trash2,
+} from '@lucide/vue';
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch, type Ref } from 'vue';
 
 import { api } from '../api/client';
 import type { Frame } from '../api/types';
@@ -12,10 +23,22 @@ import ThumbImage from './ThumbImage.vue';
 import UiBadge from './ui/UiBadge.vue';
 import UiButton from './ui/UiButton.vue';
 
-const { frame, now } = defineProps<{ frame: Frame; now: number }>();
+const { frame, now, manage = false } = defineProps<{ frame: Frame; now: number; manage?: boolean }>();
+
+/**
+ * With `manage`, the frames page's buttons (#11); that page owns the dialogs.
+ * Without it, the dashboard's: Next, and a link to the frames page.
+ */
+const emit = defineEmits<{
+  configure: [Frame];
+  agent: [Frame];
+  remove: [Frame];
+  reenroll: [Frame];
+}>();
 
 const toasts = useToastStore();
 const skipping = ref(false);
+const refreshing = ref(false);
 const status = computed(() => frameStatus(frame, now));
 const agent = computed(() => agentStatus(frame));
 const name = computed(() => frameName(frame));
@@ -30,16 +53,52 @@ const agentText = computed(() => {
   return `Agent disconnected, last seen ${timeSince(frame.agent?.last_seen ?? null, now)}`;
 });
 
-async function skip() {
-  skipping.value = true;
+/** Next does nothing on a pinned frame. */
+const pinned = computed(() => manage && frame.content_mode === 'pinned');
+
+/** `next` or `refresh`, to the kiosks that are connected right now. */
+async function send(command: 'next' | 'refresh', busy: Ref<boolean>, done: string) {
+  busy.value = true;
   try {
-    await api.post(`/frames/${frame.id}/command`, { command: 'next' });
-    toasts.show('success', `${name.value}: showing the next item`);
+    await api.post(`/frames/${frame.id}/command`, { command });
+    toasts.show('success', `${name.value}: ${done}`);
   } catch (e) {
     toasts.failure(e);
   } finally {
-    skipping.value = false;
+    busy.value = false;
   }
+}
+
+const skip = () => send('next', skipping, 'showing the next item');
+const refresh = () => send('refresh', refreshing, 'refreshing');
+
+// The menu closes on a click elsewhere and on Escape. Not a popover, like the
+// account menu: that would sit in the top layer and need placing by script.
+const menuOpen = ref(false);
+const menuRoot = useTemplateRef('menuRoot');
+
+function onDocClick(e: MouseEvent) {
+  if (!menuRoot.value?.contains(e.target as Node)) menuOpen.value = false;
+}
+
+function onDocKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return;
+  menuOpen.value = false;
+  menuRoot.value?.querySelector('button')?.focus();
+}
+
+function listen(on: boolean) {
+  const change = on ? document.addEventListener : document.removeEventListener;
+  change.call(document, 'click', onDocClick as EventListener);
+  change.call(document, 'keydown', onDocKey as EventListener);
+}
+
+watch(menuOpen, listen);
+onBeforeUnmount(() => listen(false));
+
+function pickReenroll() {
+  menuOpen.value = false;
+  emit('reenroll', frame);
 }
 </script>
 
@@ -135,7 +194,10 @@ async function skip() {
           Update
         </UiBadge>
       </div>
-      <div class="buttons">
+      <div
+        v-if="!manage"
+        class="buttons"
+      >
         <UiButton
           :busy="skipping"
           :aria-label="`Next item on ${name}`"
@@ -159,6 +221,97 @@ async function skip() {
           Configure
         </UiButton>
       </div>
+      <template v-else>
+        <div class="buttons">
+          <UiButton
+            :aria-label="`Configure ${name}`"
+            @click="emit('configure', frame)"
+          >
+            <Settings
+              :size="16"
+              aria-hidden="true"
+            />
+            Configure
+          </UiButton>
+          <UiButton
+            :disabled="agent !== 'connected'"
+            :title="agent === 'connected' ? undefined : agentText"
+            :aria-label="`Agent on ${name}`"
+            @click="emit('agent', frame)"
+          >
+            <Cpu
+              :size="16"
+              aria-hidden="true"
+            />
+            Agent
+          </UiButton>
+        </div>
+        <div class="buttons icons">
+          <UiButton
+            :busy="skipping"
+            :disabled="pinned"
+            :title="pinned ? 'This frame is pinned to one item' : 'Next item'"
+            :aria-label="`Next item on ${name}`"
+            @click="skip"
+          >
+            <SkipForward
+              v-if="!skipping"
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <UiButton
+            :busy="refreshing"
+            title="Reload the frame's content"
+            :aria-label="`Refresh ${name}`"
+            @click="refresh"
+          >
+            <RefreshCw
+              v-if="!refreshing"
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <UiButton
+            title="Delete"
+            :aria-label="`Delete ${name}`"
+            @click="emit('remove', frame)"
+          >
+            <Trash2
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <div
+            ref="menuRoot"
+            class="menu-root"
+          >
+            <UiButton
+              title="More"
+              :aria-expanded="menuOpen"
+              :aria-label="`More for ${name}`"
+              @click="menuOpen = !menuOpen"
+            >
+              <MoreVertical
+                :size="16"
+                aria-hidden="true"
+              />
+            </UiButton>
+            <div
+              v-if="menuOpen"
+              class="menu"
+            >
+              <button
+                type="button"
+                data-test="reenroll"
+                @click="pickReenroll"
+              >
+                Re-enroll this frame
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
     </div>
   </article>
 </template>
@@ -168,7 +321,6 @@ async function skip() {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
@@ -183,6 +335,9 @@ async function skip() {
   display: grid;
   place-items: center;
   height: 10rem;
+  /* Clipped here and not on the card, which would cut off its menu. */
+  overflow: hidden;
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
   background: var(--bg);
 }
 
@@ -279,5 +434,43 @@ h2 {
 
 .buttons > * {
   flex: 1;
+}
+
+.menu-root {
+  position: relative;
+}
+
+.menu-root > .btn {
+  width: 100%;
+}
+
+/* Upwards: below the last card is the phone's tab bar. */
+.menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.25rem);
+  z-index: 5;
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 45%);
+}
+
+.menu button {
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.menu button:hover {
+  background: var(--surface-3);
 }
 </style>

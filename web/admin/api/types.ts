@@ -146,3 +146,91 @@ export interface DashboardSummary {
   tokens_unused: number;
   activity: Activity[];
 }
+
+/**
+ * One row of `GET /enrollment-tokens` (#11), newest first. The token itself is
+ * shown exactly once, in the `POST` answer; the server keeps only its hash.
+ */
+export interface EnrollmentToken {
+  id: number;
+  created_at: string;
+  expires_at: string;
+  used_at: string | null;
+  /** The frame it is for (a re-enrollment), or the one it became once it was used. */
+  frame_id: number | null;
+}
+
+/** `POST /enrollment-tokens` answers 201 with the row plus the command and the token. */
+export interface CreatedEnrollmentToken extends EnrollmentToken {
+  install_command: string;
+  token: string;
+}
+
+/** `GET /agents/releases/manifest`: the agent build this server carries. */
+export interface ReleaseManifest {
+  /** `"unknown"` when the server has no agent build. */
+  version: string;
+  files: Record<string, { url: string; sha256: string; size: number }>;
+}
+
+// The agent relay's answers (#11), as frameit-proto shapes them. The relay
+// wraps every one of them in `{ "result": … }`; `api/agent.ts` unwraps.
+
+/** `system.info`. */
+export interface SystemInfo {
+  hostname: string;
+  uptime_seconds: number;
+  cpu_percent: number;
+  ram_percent: number;
+  disk_percent: number;
+  /** °C, or null when the board has no thermal zone. */
+  cpu_temp: number | null;
+  version: string;
+  arch: string;
+  os: string;
+}
+
+/** `system.services`: whether each unit is running. */
+export interface ServicesStatus {
+  'frameit-agent': boolean;
+  'frameit-ui': boolean;
+}
+
+/** `system.service_restart` and `wifi.connect`: what happened, and the command's output. */
+export interface StepResult {
+  ok: boolean;
+  output: string;
+}
+
+/** `network.status`. */
+export interface NetworkStatus {
+  hostname: string;
+  interfaces: { name: string; ip: string }[];
+  ssid: string | null;
+}
+
+/** One network in range, from `wifi.scan`: signal 0–100, as nmcli reports it. */
+export interface WifiNetwork {
+  ssid: string;
+  signal: number;
+}
+
+/** `wifi.scan`. */
+export interface WifiScanResult {
+  networks: WifiNetwork[];
+}
+
+/** `display.status` and `display.set`. */
+export interface DisplayState {
+  on: boolean;
+}
+
+/** `kiosk.reload`. */
+export interface KioskReloadResult {
+  ok: boolean;
+}
+
+/** `system.reboot`, and the methods that only have a message to give. */
+export interface MessageResult {
+  message: string;
+}
