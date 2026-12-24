@@ -6,9 +6,9 @@ import AppLayout from './layouts/AppLayout.vue';
 import { useSessionStore } from './stores/session';
 import { useToastStore } from './stores/toasts';
 import DashboardView from './views/DashboardView.vue';
+import FramesView from './views/FramesView.vue';
 import LoginView from './views/LoginView.vue';
 import NotFoundView from './views/NotFoundView.vue';
-import PlaceholderView from './views/PlaceholderView.vue';
 import PostersView from './views/PostersView.vue';
 import SettingsView from './views/SettingsView.vue';
 import SetupView from './views/SetupView.vue';
@@ -43,7 +43,7 @@ export function createAdminRouter(history: RouterHistory = createWebHistory('/ad
           { path: '', name: 'dashboard', component: DashboardView, meta: { title: 'Dashboard' } },
           { path: 'posters', name: 'posters', component: PostersView, meta: { title: 'Posters' } },
           { path: 'trailers', name: 'trailers', component: TrailersView, meta: { title: 'Trailers' } },
-          { path: 'frames', name: 'frames', component: PlaceholderView, meta: { title: 'Frames' } },
+          { path: 'frames', name: 'frames', component: FramesView, meta: { title: 'Frames' } },
           { path: 'settings', name: 'settings', component: SettingsView, meta: { title: 'Settings' } },
           {
             path: ':pathMatch(.*)*',

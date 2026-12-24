@@ -10,6 +10,17 @@ const MIN_REFRESH_SECONDS = 5;
 /** Without a limit, one hung request would end the polling for good. */
 const POLL_TIMEOUT_MS = 15_000;
 
+/** A change to one frame; the keys left out keep their value (`PATCH /frames/{id}`, #11). */
+export interface FrameChanges {
+  name?: string | null;
+  rotation?: number;
+  interval_seconds?: number;
+  content_mode?: 'pool' | 'pinned';
+  pinned_type?: 'poster' | 'trailer' | null;
+  pinned_id?: number | null;
+  show_now_playing?: boolean;
+}
+
 /** The frames and the dashboard summary, polled while a view that shows them is open. */
 export const useFramesStore = defineStore('frames', () => {
   /** Null until the first answer. */
@@ -85,7 +96,52 @@ export const useFramesStore = defineStore('frames', () => {
     running = null;
   }
 
-  return { frames, summary, error, updatedAt, refresh, start, stop };
+  // ── Mutations (#11) ──────────────────────────────────────────────────────
+  // They answer with the new state, so the list is kept in step with the
+  // server instead of waiting for the next poll.
+
+  /** Patches one frame; the list takes the server's answer, status included. */
+  async function patchFrame(id: number, changes: FrameChanges): Promise<Frame> {
+    const updated = await api.patch<Frame>(`/frames/${id}`, changes);
+    if (frames.value) {
+      frames.value = frames.value.map((f) => (f.id === id ? updated : f));
+    }
+    return updated;
+  }
+
+  /** Deletes one frame; the list loses it once the server has. */
+  async function deleteFrame(id: number): Promise<void> {
+    await api.delete(`/frames/${id}`);
+    if (frames.value) {
+      frames.value = frames.value.filter((f) => f.id !== id);
+    }
+  }
+
+  /** Asks a kiosk to show the next item or reload its content. */
+  async function sendCommand(id: number, command: 'next' | 'refresh'): Promise<void> {
+    await api.post(`/frames/${id}/command`, { command });
+  }
+
+  /** Puts the default settings on every frame; answers how many changed. */
+  async function applyDefaults(): Promise<number> {
+    const res = await api.post<{ updated: number }>('/frames/apply-defaults');
+    await refresh();
+    return res.updated;
+  }
+
+  return {
+    frames,
+    summary,
+    error,
+    updatedAt,
+    refresh,
+    start,
+    stop,
+    patchFrame,
+    deleteFrame,
+    sendCommand,
+    applyDefaults,
+  };
 });
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {

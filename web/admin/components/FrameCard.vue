@@ -1,6 +1,17 @@
 <script setup lang="ts">
-import { Clock, Film, Gauge, RotateCw, Settings, SkipForward } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import {
+  Clock,
+  Cpu,
+  Film,
+  Gauge,
+  MoreVertical,
+  RefreshCw,
+  RotateCw,
+  Settings,
+  SkipForward,
+  Trash2,
+} from '@lucide/vue';
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 
 import { api } from '../api/client';
 import type { Frame } from '../api/types';
@@ -12,10 +23,23 @@ import ThumbImage from './ThumbImage.vue';
 import UiBadge from './ui/UiBadge.vue';
 import UiButton from './ui/UiButton.vue';
 
-const { frame, now } = defineProps<{ frame: Frame; now: number }>();
+const { frame, now, manage = false } = defineProps<{ frame: Frame; now: number; manage?: boolean }>();
+
+/**
+ * The frames page (#11) owns the dialogs: Configure and the agent panel open
+ * there, Delete asks first, and Re-enrolment makes a token for this frame.
+ * The dashboard keeps the plain card: Next works, Configure is a link.
+ */
+const emit = defineEmits<{
+  configure: [Frame];
+  agent: [Frame];
+  remove: [Frame];
+  reenroll: [Frame];
+}>();
 
 const toasts = useToastStore();
 const skipping = ref(false);
+const refreshing = ref(false);
 const status = computed(() => frameStatus(frame, now));
 const agent = computed(() => agentStatus(frame));
 const name = computed(() => frameName(frame));
@@ -30,6 +54,12 @@ const agentText = computed(() => {
   return `Agent disconnected, last seen ${timeSince(frame.agent?.last_seen ?? null, now)}`;
 });
 
+const agentHint = computed(() => {
+  if (agent.value === 'connected') return `Agent on ${name.value}`;
+  if (agent.value === 'none') return `No agent is enrolled for ${name.value}`;
+  return `The agent on ${name.value} is disconnected`;
+});
+
 async function skip() {
   skipping.value = true;
   try {
@@ -40,6 +70,51 @@ async function skip() {
   } finally {
     skipping.value = false;
   }
+}
+
+async function refresh() {
+  refreshing.value = true;
+  try {
+    await api.post(`/frames/${frame.id}/command`, { command: 'refresh' });
+    toasts.show('success', `${name.value}: refreshing`);
+  } catch (e) {
+    toasts.failure(e);
+  } finally {
+    refreshing.value = false;
+  }
+}
+
+// The one-item menu. Closes on a click outside and on Escape, as a native
+// one would; the card grid has no room for a persistent row of six buttons.
+const menuOpen = ref(false);
+const menuRoot = useTemplateRef('menuRoot');
+
+function onDocClick(e: Event) {
+  if (menuOpen.value && !menuRoot.value?.contains(e.target as Node)) menuOpen.value = false;
+}
+
+function onDocKey(e: Event) {
+  if ((e as KeyboardEvent).key === 'Escape') menuOpen.value = false;
+}
+
+watch(menuOpen, (open) => {
+  if (open) {
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onDocKey);
+  } else {
+    document.removeEventListener('click', onDocClick);
+    document.removeEventListener('keydown', onDocKey);
+  }
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocClick);
+  document.removeEventListener('keydown', onDocKey);
+});
+
+function pickReenroll() {
+  menuOpen.value = false;
+  emit('reenroll', frame);
 }
 </script>
 
@@ -135,7 +210,10 @@ async function skip() {
           Update
         </UiBadge>
       </div>
-      <div class="buttons">
+      <div
+        class="buttons"
+        :class="{ manage }"
+      >
         <UiButton
           :busy="skipping"
           :aria-label="`Next item on ${name}`"
@@ -146,9 +224,97 @@ async function skip() {
             :size="16"
             aria-hidden="true"
           />
-          Next
+          <template v-if="!manage">
+            Next
+          </template>
         </UiButton>
+        <template v-if="manage">
+          <UiButton
+            :busy="refreshing"
+            class="icon-only"
+            :title="`Refresh ${name}`"
+            :aria-label="`Refresh content on ${name}`"
+            @click="refresh"
+          >
+            <RefreshCw
+              v-if="!refreshing"
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <UiButton
+            class="icon-only"
+            :title="`Configure ${name}`"
+            :aria-label="`Configure ${name}`"
+            @click="emit('configure', frame)"
+          >
+            <Settings
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <UiButton
+            class="icon-only"
+            :disabled="agent !== 'connected'"
+            :title="agentHint"
+            :aria-label="agentHint"
+            @click="emit('agent', frame)"
+          >
+            <Cpu
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <UiButton
+            variant="danger"
+            class="icon-only"
+            :title="`Delete ${name}`"
+            :aria-label="`Delete ${name}`"
+            @click="emit('remove', frame)"
+          >
+            <Trash2
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <div
+            ref="menuRoot"
+            class="menu-wrap"
+          >
+            <UiButton
+              variant="ghost"
+              class="icon-only"
+              aria-haspopup="menu"
+              :aria-expanded="menuOpen"
+              :title="`More actions for ${name}`"
+              :aria-label="`More actions for ${name}`"
+              @click="menuOpen = !menuOpen"
+            >
+              <MoreVertical
+                :size="16"
+                aria-hidden="true"
+              />
+            </UiButton>
+            <ul
+              v-if="menuOpen"
+              class="menu"
+              role="menu"
+            >
+              <li>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-test="reenroll"
+                  @click="pickReenroll"
+                >
+                  Re-enrol agent
+                </button>
+              </li>
+            </ul>
+          </div>
+        </template>
         <UiButton
+          v-else
           :to="{ name: 'frames' }"
           :aria-label="`Configure ${name}`"
         >
@@ -279,5 +445,56 @@ h2 {
 
 .buttons > * {
   flex: 1;
+}
+
+/* The manage row is icons: six of them do not fit as words, and the title
+   and aria-label carry what the word would have. */
+.buttons.manage {
+  flex-wrap: wrap;
+}
+
+.buttons.manage > * {
+  flex: none;
+}
+
+.icon-only {
+  min-width: 2.25rem;
+  padding: 0.4rem;
+}
+
+.menu-wrap {
+  position: relative;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  right: 0;
+  z-index: 5;
+  min-width: 10rem;
+  margin: 0;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 25%);
+  list-style: none;
+}
+
+.menu button {
+  width: 100%;
+  padding: 0.4rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu button:hover {
+  background: var(--surface-3);
 }
 </style>
