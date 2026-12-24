@@ -42,7 +42,10 @@
 
 e2e:v2:
   extends: .v2_image_base
-  stage: test
+  # Same stage as build:image:v2, which it needs: the repo's stage order is
+  # lint -> test -> build, and `needs` may only point at the current or an
+  # earlier stage, so an e2e job in `test` cannot need a `build`-stage job.
+  stage: build
   rules: !reference [.v2_e2e_rules, rules]
   # The image under test is the one build:image:v2 pushed for this ref.
   needs:
