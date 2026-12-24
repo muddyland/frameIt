@@ -107,7 +107,11 @@ impl TestServer {
     }
 
     pub async fn with_hub(vars: &[(&str, &str)], hub: HubOptions) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap(), vars, hub).await
+    }
+
+    /// On whatever is in `dir` already.
+    pub async fn in_dir(dir: tempfile::TempDir, vars: &[(&str, &str)], hub: HubOptions) -> Self {
         let mut env = vec![
             (
                 "DATA_DIR".to_owned(),

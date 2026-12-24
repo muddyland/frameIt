@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const DEFAULT_BIND: &str = "0.0.0.0:5000";
+const DEFAULT_DATA_DIR: &str = "./config";
 
 /// Shortest `SECRET_KEY` accepted. The key signs admin sessions and derives
 /// every frame token, so a short one is a guessable one.
@@ -101,7 +102,7 @@ impl Config {
         let dir = |k: &str, default: &str| PathBuf::from(get(k).unwrap_or_else(|| default.into()));
 
         let bind = parse_bind(get("FRAMEIT_BIND").as_deref()).map_err(err)?;
-        let data_dir = dir("DATA_DIR", "./config");
+        let data_dir = dir("DATA_DIR", DEFAULT_DATA_DIR);
         let images_dir = dir("IMAGES_DIR", "./images");
         let videos_dir = dir("VIDEOS_DIR", "./videos");
         let agent_bin_dir = dir("AGENT_BIN_DIR", "/app/agent-bin");
@@ -259,6 +260,16 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// `healthcheck` subcommand uses this so it never touches the data dirs.
 pub fn bind_addr() -> Result<SocketAddr, String> {
     parse_bind(std::env::var("FRAMEIT_BIND").ok().as_deref())
+}
+
+/// `DATA_DIR` alone, for `import-legacy --dry-run`: [`Config::load`] creates the
+/// directories and the secret key.
+pub fn data_dir() -> PathBuf {
+    let set = std::env::var("DATA_DIR").unwrap_or_default();
+    match set.trim() {
+        "" => DEFAULT_DATA_DIR.into(),
+        dir => dir.into(),
+    }
 }
 
 pub fn parse_bind(value: Option<&str>) -> Result<SocketAddr, String> {

@@ -7,6 +7,7 @@ the binary), and the agent hub. One static binary, one SQLite file.
 frameit-server [serve]     # run the server (default)
 frameit-server version     # print <version>+<git sha>
 frameit-server healthcheck # GET /api/healthz on the local server; exit 0 if healthy
+frameit-server import-legacy --dry-run # print what the first start would import from v1
 ```
 
 ## Configuration
@@ -47,6 +48,18 @@ are embedded in the binary with `sqlx::migrate!`, and run at start.
 Queries are plain `sqlx::query`/`query_as` with `FromRow`, not the `query!`
 macros: those need a live database or a committed `.sqlx/` cache at compile
 time, which the cross build in `Dockerfile.v2` doesn't have.
+
+### Importing v1's database
+
+Without a `frameit-v2.db`, but with v1's `frameit.db` in `DATA_DIR`, the server
+imports the latter when it starts. v1's file is only read. The import leaves a
+copy, `frameit.db.v1-backup-<time>`, and `IMPORTED_FROM_V1` with the counts. If it
+fails, or v1 still has the file open, the server exits with code 1 and nothing has
+changed. `UPGRADING-v2.md` has the steps for an administrator, and
+`src/legacy_import.rs` the reasons.
+
+`tests/fixtures/legacy_v1.sql` is a database made by v1 itself, with
+`make_legacy_v1.py` next to it.
 
 ## Admin authentication
 
