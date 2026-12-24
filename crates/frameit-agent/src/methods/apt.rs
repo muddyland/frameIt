@@ -22,8 +22,10 @@ pub enum Op {
 pub fn cmd(op: Op) -> Cmd {
     match op {
         Op::Update => Cmd::sudo(&[APT_GET, "update"], None),
-        // Nobody is there to answer a prompt. DEBIAN_FRONTEND silences debconf
-        // (the installer's sudoers file keeps the variable for apt-get only).
+        // Nobody is there to answer a prompt. DEBIAN_FRONTEND silences debconf.
+        // sudo drops the value set here: apt gets it from the root-owned
+        // /etc/frameit-agent/apt.env, named in the installer's sudoers file.
+        // Keeping the caller's value would let this user run code as root.
         // dpkg's own conffile question ignores it and fails on the empty
         // stdin, leaving the package half configured; the two options answer
         // it: dpkg's default action where there is one, else keep the Pi's file.

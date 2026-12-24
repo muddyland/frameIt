@@ -23,6 +23,7 @@ set -euo pipefail
 AGENT_DIR="/opt/frameit-agent"
 AGENT_BIN="$AGENT_DIR/frameit-agent"
 CONFIG_DIR="/etc/frameit-agent"
+APT_ENV_FILE="$CONFIG_DIR/apt.env"
 STATE_DIR="/var/lib/frameit-agent"
 KIOSK_SCRIPT="/usr/local/bin/frameit-kiosk.sh"
 SUDOERS_FILE="/etc/sudoers.d/frameit-agent"
@@ -280,15 +281,20 @@ WIFIEOF
 install_sudoers() {
     step "Writing the sudo rules for '$KIOSK_USER'..."
     local staged="$SUDOERS_FILE.check"
+    write_file 0644 "$APT_ENV_FILE" <<'EOF'
+# Written by the FrameIT installer. sudo gives this to apt-get.
+DEBIAN_FRONTEND=noninteractive
+EOF
     write_file 0440 "$staged" <<EOF
 # FrameIT agent: what $KIOSK_USER may run as root.
 # Written by the FrameIT installer. Do not edit; running it again replaces this.
 
 # The agent runs under systemd, without a terminal.
 Defaults:$KIOSK_USER !requiretty
-# sudo drops the environment. apt needs this one variable, or an upgrade can
-# stop at a question nobody sees.
-Defaults!/usr/bin/apt-get env_keep += "DEBIAN_FRONTEND"
+# apt needs DEBIAN_FRONTEND, or an upgrade can stop at a question nobody sees.
+# The value comes from a file only root can write. Never use env_keep for it:
+# debconf runs the value as Perl code, so $KIOSK_USER could become root.
+Defaults!/usr/bin/apt-get env_file=$APT_ENV_FILE
 
 $KIOSK_USER ALL=(root) NOPASSWD: /sbin/reboot ""
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/bin/apt-get update

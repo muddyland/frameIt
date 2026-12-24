@@ -99,6 +99,7 @@ neither server until then.
 | Path | Mode | What |
 |---|---|---|
 | `/etc/frameit-agent/config.toml` | 0644 | `server_url`, `kiosk_user` (installer) |
+| `/etc/frameit-agent/apt.env` | 0644 | `DEBIAN_FRONTEND=noninteractive`, which sudo sets for every `apt-get` run through it (installer) |
 | `/var/lib/frameit-agent/state.json` | 0600 | `agent_id`, `frame_id`, `secret`, `server_url` (enroll) |
 | `/var/lib/frameit-agent/kiosk-url` | 0600 | the kiosk URL from `welcome`, one line |
 | `/opt/frameit-agent/frameit-agent` | 0755 | the binary, replaced by `agent.update` |
@@ -117,8 +118,9 @@ the list). The sudo rules the installer writes must match them:
 - `sudo -n /sbin/reboot`
 - `sudo -n /usr/bin/apt-get update`
 - `sudo -n /usr/bin/apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y`,
-  with `DEBIAN_FRONTEND=noninteractive` (the sudo rules must keep that variable
-  for `apt-get`)
+  with `DEBIAN_FRONTEND=noninteractive`. sudo takes the value from
+  `/etc/frameit-agent/apt.env` and drops the caller's. The sudo rules must never
+  keep the caller's value: debconf runs it as code, as root
 - `sudo -n /usr/bin/systemctl restart frameit-ui|frameit-agent`
 - `sudo -n /usr/local/sbin/frameit-wifi-connect <ssid>`, with the passphrase on stdin
 - without sudo: `/usr/bin/systemctl is-active <unit>`, `/sbin/iwgetid -r`,

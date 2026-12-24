@@ -288,6 +288,7 @@ modes() {
 eq "files, modes and owners" "$(modes)" "755 pi:pi /opt/frameit-agent
 755 pi:pi /opt/frameit-agent/frameit-agent
 755 root:root /etc/frameit-agent
+644 root:root /etc/frameit-agent/apt.env
 644 root:root /etc/frameit-agent/config.toml
 700 pi:pi $STATE
 600 pi:pi $STATE/state.json
@@ -298,6 +299,7 @@ eq "files, modes and owners" "$(modes)" "755 pi:pi /opt/frameit-agent
 644 root:root /etc/systemd/system/frameit-ui.service"
 eq "config.toml" "$(grep -v '^#' /etc/frameit-agent/config.toml)" "server_url = \"$BASE\"
 kiosk_user = \"pi\""
+eq "apt.env" "$(grep -v '^#' /etc/frameit-agent/apt.env)" "DEBIAN_FRONTEND=noninteractive"
 eq "the build for this machine" "$(tail -n 1 /opt/frameit-agent/frameit-agent | tr -d '\0')" "build-amd64"
 hasnt "the token is not in the output" "$(grep -oE '[0-9a-f]{64}$' <<<"$CMD")" "$OUT"
 eq "the kiosk user's groups" "$(id -nG pi | tr ' ' '\n' | sort | xargs)" "input pi tty video"
@@ -315,7 +317,7 @@ has "which the unit explains" "# - ProtectSystem: apt runs as a child" $UNIT
 section "Sudo rules"
 /usr/sbin/visudo -c -f "$SUDOERS" && ok "visudo -c"
 eq "the rules" "$(grep -vE '^(#|$)' "$SUDOERS")" 'Defaults:pi !requiretty
-Defaults!/usr/bin/apt-get env_keep += "DEBIAN_FRONTEND"
+Defaults!/usr/bin/apt-get env_file=/etc/frameit-agent/apt.env
 pi ALL=(root) NOPASSWD: /sbin/reboot ""
 pi ALL=(root) NOPASSWD: /usr/bin/apt-get update
 pi ALL=(root) NOPASSWD: /usr/bin/apt-get -o Dpkg\:\:Options\:\:\=--force-confdef -o Dpkg\:\:Options\:\:\=--force-confold upgrade -y
@@ -327,7 +329,10 @@ sudo -l -U pi | tee "$T/sudo-l"
 has "sudo -l lists the upgrade command" \
     '(root) NOPASSWD: /usr/bin/apt-get -o Dpkg\:\:Options\:\:\=--force-confdef -o Dpkg\:\:Options\:\:\=--force-confold upgrade -y' "$T/sudo-l"
 
-as_pi() { runuser -u pi -- env DEBIAN_FRONTEND=noninteractive sudo -n "$@"; }
+# debconf evaluates DEBIAN_FRONTEND as code, so the caller's value must never
+# reach a command that runs as root. A made-up value shows whose arrived.
+CALLER_ENV=(DEBIAN_FRONTEND=callerprobe)
+as_pi() { runuser -u pi -- env "${CALLER_ENV[@]}" sudo -n "$@"; }
 runs() { # <expected log line> <command...>
     local want=$1
     shift
@@ -343,8 +348,15 @@ denied() {
     ok "denied:  $*"
 }
 UPGRADE=(/usr/bin/apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y)
-runs "apt-get DEBIAN_FRONTEND=noninteractive [-o] [Dpkg::Options::=--force-confdef] [-o] [Dpkg::Options::=--force-confold] [upgrade] [-y]" "${UPGRADE[@]}"
-runs "apt-get DEBIAN_FRONTEND=noninteractive [update]" /usr/bin/apt-get update
+apt_is_noninteractive() {
+    echo "  apt-get, called with: env ${CALLER_ENV[*]}"
+    runs "apt-get DEBIAN_FRONTEND=noninteractive [-o] [Dpkg::Options::=--force-confdef] [-o] [Dpkg::Options::=--force-confold] [upgrade] [-y]" "${UPGRADE[@]}"
+    runs "apt-get DEBIAN_FRONTEND=noninteractive [update]" /usr/bin/apt-get update
+}
+apt_is_noninteractive
+CALLER_ENV=(-u DEBIAN_FRONTEND)
+apt_is_noninteractive
+CALLER_ENV=(DEBIAN_FRONTEND=callerprobe)
 runs "systemctl DEBIAN_FRONTEND= [restart] [frameit-ui]" /usr/bin/systemctl restart frameit-ui
 runs "systemctl DEBIAN_FRONTEND= [restart] [frameit-agent]" /usr/bin/systemctl restart frameit-agent
 runs "reboot DEBIAN_FRONTEND=" /sbin/reboot
@@ -497,7 +509,7 @@ TOKEN=$(new_token)
 runuser -u boss -- env -C /home/boss FRAMEIT_INSTALL_NO_SYSTEMD=1 \
     bash "$T/install.sh" --server "$BASE" --token "$TOKEN" >"$OUT" 2>&1 </dev/null || fail "install through sudo"
 eq "same files, modes and owners through sudo" "$(modes | wc -l) $(stat -c '%a %U:%G' "$SUDOERS" "$STATE/state.json" /opt/frameit-agent/frameit-agent | tr '\n' ' ')" \
-    "11 440 root:root 600 pi:pi 755 pi:pi "
+    "12 440 root:root 600 pi:pi 755 pi:pi "
 
 section "Removal, with the commands from the README"
 # shellcheck disable=SC2016 # Markdown's code fence, not a command
