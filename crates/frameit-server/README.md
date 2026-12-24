@@ -143,6 +143,11 @@ The connection handling and its limits are in `src/hub.rs`.
   `command`, `config`, `now_playing` or `display`. Nothing is replayed, so read
   `/config` and `/next` again after connecting. A reader that falls more than 64
   events behind loses the oldest.
+- A frame's `last_seen` moves only when its kiosk sends a request, and connecting
+  to `/events` is one. An open stream doesn't count: after a power or network
+  loss it looks open to the server for about 15 minutes. So read `/config` every
+  30 s while the stream is open. The admin UI shows a frame as offline after a
+  minute without a request.
 
 `?t=` puts the token in the URL, where a reverse proxy may log it. Use the header
 for everything but `EventSource`, which can't send one.

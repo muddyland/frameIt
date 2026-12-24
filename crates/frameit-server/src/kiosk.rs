@@ -24,7 +24,6 @@ use axum::{
 use futures_util::stream;
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
-use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::auth::Admin;
 use crate::downloader::maybe_enqueue;
@@ -370,44 +369,21 @@ pub async fn next(kiosk: Kiosk, State(state): State<AppState>) -> ApiResult<Json
 
 // ── Events ──────────────────────────────────────────────────────────────────
 
-struct EventStream {
-    state: AppState,
-    kiosk: Kiosk,
-    events: Subscription,
-    seen: Interval,
-}
-
 /// `GET /api/kiosk/{id}/events`: [`crate::events::Event`]s as server-sent events.
 /// It ends when the frame is deleted or the server stops. Nothing is replayed,
 /// so a kiosk reads `/config` and `/next` again whenever it has connected.
+///
+/// Connecting counts as seen, staying connected doesn't. When a frame loses its
+/// power or network, nothing closes the socket, and the server goes on sending
+/// into it for about 15 minutes. So the page reads `/config` every 30 s.
 pub async fn events(kiosk: Kiosk, State(state): State<AppState>) -> ApiResult<Response> {
     // Subscribed first: a frame deleted after the check closes the subscription.
     let events = state.events.subscribe(kiosk.frame_id);
     frames::require(&state, kiosk.frame_id).await?;
     kiosk.seen(&state).await;
-    let every = Duration::from_secs(SEEN_EVERY_SECONDS.unsigned_abs());
-    let mut seen = tokio::time::interval_at(Instant::now() + every, every);
-    seen.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let start = EventStream {
-        state,
-        kiosk,
-        events,
-        seen,
-    };
-    let stream = stream::unfold(start, async |mut s| {
-        loop {
-            tokio::select! {
-                event = s.events.recv() => {
-                    let event = sse::Event::default().json_data(event?);
-                    return Some((event, s));
-                }
-                _ = s.seen.tick() => {
-                    // Not awaited: events mustn't wait for the database.
-                    let (kiosk, state) = (s.kiosk, s.state.clone());
-                    tokio::spawn(async move { kiosk.seen(&state).await });
-                }
-            }
-        }
+    let stream = stream::unfold(events, async |mut events: Subscription| {
+        let event = sse::Event::default().json_data(events.recv().await?);
+        Some((event, events))
     });
     // nginx would otherwise hold events back until its buffer is full.
     let unbuffered = [(
