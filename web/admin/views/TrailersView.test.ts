@@ -55,6 +55,33 @@ function fieldText(selector: string): string {
   return wrapper.get(selector).element.parentElement?.textContent ?? '';
 }
 
+const row = (i: number) => wrapper.findAll('[data-test="trailer-row"]')[i];
+const titleInput = () => wrapper.get('[data-test="edit-title"]').element as HTMLInputElement;
+
+async function openEdit(i: number) {
+  await row(i).get('[data-test="edit"]').trigger('click');
+  await flushPromises();
+}
+
+/** Escape as the browser sends it: to whatever has the focus, `<body>` included. */
+async function pressEscape() {
+  document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await flushPromises();
+}
+
+/** A `PATCH /trailers/1` that answers only when told to. */
+function heldPatch() {
+  let release!: (r: Response) => void;
+  const gate = new Promise<Response>((resolve) => (release = resolve));
+  return {
+    handlers: { 'PATCH /trailers/1': () => gate },
+    async answer(title: string) {
+      release(json(trailer({ title })));
+      await flushPromises();
+    },
+  };
+}
+
 beforeEach(() => {
   resetClient();
 });
@@ -254,6 +281,86 @@ describe('trailers page', () => {
     await flushPromises();
     expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="trailer-row"]:first-child [data-test="trailer-title"]').text()).toBe('Dune');
+  });
+
+  it('focuses the title when the form opens, and Escape closes it again', async () => {
+    const calls = await open();
+    await openEdit(1);
+    expect(document.activeElement).toBe(titleInput());
+    await pressEscape();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    expect(document.activeElement).toBe(row(1).get('[data-test="edit"]').element);
+  });
+
+  it('gives the focus back to the Edit button after Cancel and after a save', async () => {
+    await open({ 'PATCH /trailers/2': () => json({ ...TRAILERS[1], title: 'Aliens' }) });
+    await openEdit(1);
+    await wrapper.get('[data-test="edit-form"] button').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(row(1).get('[data-test="edit"]').element);
+
+    await openEdit(1);
+    await wrapper.get('[data-test="edit-title"]').setValue('Aliens');
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(row(1).get('[data-test="edit"]').element);
+  });
+
+  it('leaves the focus alone when a save lands while the user is elsewhere', async () => {
+    const patch = heldPatch();
+    await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    const filter = wrapper.get('[data-test="filter"]').element as HTMLInputElement;
+    filter.focus();
+    await patch.answer('Dune');
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(filter);
+  });
+
+  it('keeps a form that was reopened on the same row when the first save lands late', async () => {
+    const patch = heldPatch();
+    await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-title"]').setValue('First');
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await wrapper.get('[data-test="edit-form"] button').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-title"]').setValue('Second');
+    await patch.answer('First');
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(true);
+    expect(titleInput().value).toBe('Second');
+    expect(document.activeElement).toBe(titleInput());
+  });
+
+  it('sends one PATCH when the form is submitted twice', async () => {
+    const patch = heldPatch();
+    const calls = await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-title"]').setValue('Dune Part Two');
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await patch.answer('Dune Part Two');
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('keeps the second form open when the first save lands late', async () => {
+    const patch = heldPatch();
+    await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-title"]').setValue('First');
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await openEdit(1);
+    await wrapper.get('[data-test="edit-title"]').setValue('Second');
+    await patch.answer('First');
+    expect(row(1).find('[data-test="edit-form"]').exists()).toBe(true);
+    expect(titleInput().value).toBe('Second');
+    expect(row(0).get('[data-test="trailer-title"]').text()).toBe('First');
   });
 
   it('refreshes by itself while a download is pending', async () => {
