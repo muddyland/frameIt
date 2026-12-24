@@ -3,6 +3,7 @@ import { ref } from 'vue';
 
 import { api, ApiError } from '../api/client';
 import type { Trailer, TrailerCacheStatus } from '../api/types';
+import { sleep } from '../sleep';
 
 /** How often the list refreshes while something is still pending or downloading. */
 export const TRAILER_POLL_MS = 5_000;
@@ -168,18 +169,6 @@ export const useTrailersStore = defineStore('trailers', () => {
 
   return { trailers, error, refresh, needsPoll, start, stop, add, patch, remove, clearCache };
 });
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener('abort', done);
-  });
-}
 
 function message(e: unknown): string {
   return e instanceof ApiError ? e.message : String(e);

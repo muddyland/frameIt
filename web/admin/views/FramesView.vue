@@ -1,19 +1,8 @@
 <script setup lang="ts">
-/**
- * The frames page (#11): the fleet, and everything done to one frame.
- *
- * Each card carries the legacy page's actions — configure, the agent panel,
- * next, refresh, delete, and re-enrolment through its token — plus the two
- * fleet-wide ones the page keeps: "Add a frame" (an enrollment token) and
- * "Update all" (the agent update to every connected frame that offers one).
- * "Remove stale frames" is deliberately absent: the server has no endpoint
- * for it, and v2 frames imported without an agent would be deleted by the
- * legacy rule. Muddy decides whether it comes back.
- */
-import { RefreshCw } from '@lucide/vue';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { Download, Plus, RotateCw } from '@lucide/vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
-import { agentCall, agentErrorMessage } from '../api/agent';
+import { agentCall, agentErrorMessage, agentTimedOut } from '../api/agent';
 import type { EnrollmentToken, Frame, MessageResult } from '../api/types';
 import AgentPanel from '../components/AgentPanel.vue';
 import ConfigureFrameDialog from '../components/ConfigureFrameDialog.vue';
@@ -21,376 +10,361 @@ import EnrollmentDialog from '../components/EnrollmentDialog.vue';
 import FrameCard from '../components/FrameCard.vue';
 import UiButton from '../components/ui/UiButton.vue';
 import UiEmpty from '../components/ui/UiEmpty.vue';
+import { timeLeft, timeSince } from '../format';
 import { frameName } from '../frame';
 import { useConfirmStore } from '../stores/confirm';
 import { useEnrollmentStore } from '../stores/enrollment';
 import { useFramesStore } from '../stores/frames';
 import { useToastStore } from '../stores/toasts';
 
+/**
+ * The frames page (#11). The legacy "Remove unregistered" is missing on
+ * purpose: it deleted every frame without an agent, which in v2 includes the
+ * imported ones whose Pi hasn't had the new installer yet.
+ */
 const store = useFramesStore();
 const enrollment = useEnrollmentStore();
 const confirm = useConfirmStore();
 const toasts = useToastStore();
 
 const now = computed(() => store.updatedAt ?? Date.now());
-const refreshing = ref(false);
 
 onMounted(() => {
   store.start();
   void enrollment.load();
 });
 onUnmounted(store.stop);
+// A frame that has just enrolled used up a token.
+watch(
+  () => store.updatedAt,
+  () => void enrollment.load(),
+);
 
+const refreshing = ref(false);
 async function refresh() {
   refreshing.value = true;
-  await store.refresh();
+  await Promise.all([store.refresh(), enrollment.load()]);
   refreshing.value = false;
 }
 
 // ── Dialogs ─────────────────────────────────────────────────────────────────
-// They work off ids, so a store refresh swaps the frame under an open dialog
-// without freezing a stale copy.
 
-const configureId = ref<number | null>(null);
-const agentId = ref<number | null>(null);
-const reenrollId = ref<number | null>(null);
-const adding = ref(false);
+/** By id, so an open dialog follows the polled list, and closes when its frame is gone. */
+const open = ref<{ dialog: 'configure' | 'agent' | 'enroll'; id: number | null } | null>(null);
 
-function liveFrame(id: number | null): Frame | null {
-  if (id === null) return null;
-  return store.frames?.find((f) => f.id === id) ?? null;
+function frameFor(dialog: 'configure' | 'agent' | 'enroll'): Frame | null {
+  const o = open.value;
+  return (o?.dialog === dialog && store.frames?.find((f) => f.id === o.id)) || null;
 }
 
-const configureFrame = computed(() => liveFrame(configureId.value));
-const agentFrame = computed(() => liveFrame(agentId.value));
-const reenrollFrame = computed(() => liveFrame(reenrollId.value));
+const enrollOpen = computed(
+  () => open.value?.dialog === 'enroll' && (open.value.id === null || frameFor('enroll') !== null),
+);
 
-function onConfigure(frame: Frame) {
-  configureId.value = frame.id;
+function show(dialog: 'configure' | 'agent' | 'enroll', frame: Frame | null) {
+  open.value = { dialog, id: frame?.id ?? null };
 }
 
-function onAgent(frame: Frame) {
-  agentId.value = frame.id;
+function close() {
+  open.value = null;
 }
 
-function onReenroll(frame: Frame) {
-  reenrollId.value = frame.id;
-}
+// ── Actions ─────────────────────────────────────────────────────────────────
 
-function closeEnrollment() {
-  adding.value = false;
-  reenrollId.value = null;
-}
-
-async function onRemove(frame: Frame) {
+async function remove(frame: Frame) {
+  const name = frameName(frame);
   const ok = await confirm.ask({
-    title: `Delete ${frameName(frame)}`,
+    title: `Delete ${name}?`,
     message:
-      'The frame, its history and its enrollment tokens are removed. The agent on the frame keeps running until it is told otherwise.',
+      'Its settings, history and tokens are deleted. The agent stays installed on the Pi but can no longer connect.',
     action: 'Delete',
     danger: true,
   });
   if (!ok) return;
   try {
     await store.deleteFrame(frame.id);
-    toasts.show('success', `${frameName(frame)}: deleted`);
+    toasts.show('success', `${name} deleted`);
+    void enrollment.load();
   } catch (e) {
     toasts.failure(e);
   }
 }
 
-/** The agent panel refreshes the list once its update lands, so the card agrees. */
-function onAgentUpdated() {
-  void store.refresh();
+const plural = (n: number) => `${n} frame${n === 1 ? '' : 's'}`;
+
+const applying = ref(false);
+async function applyDefaults() {
+  const ok = await confirm.ask({
+    title: 'Apply the defaults to every frame?',
+    message:
+      'Interval, rotation, content mode and pinned item of every frame are replaced with the defaults from Settings. Names stay.',
+    action: 'Apply to all',
+    danger: true,
+  });
+  if (!ok) return;
+  applying.value = true;
+  try {
+    toasts.show('success', `Defaults applied to ${plural(await store.applyDefaults())}`);
+  } catch (e) {
+    toasts.failure(e);
+  } finally {
+    applying.value = false;
+  }
 }
 
-// ── Update all ──────────────────────────────────────────────────────────────
-
+const updatable = computed(
+  () => store.frames?.filter((f) => f.agent?.connected && f.agent.update_available) ?? [],
+);
 const updatingAll = ref(false);
 
-const updatable = computed(
-  () =>
-    store.frames?.filter((f) => f.agent?.connected && f.agent.update_available).length ?? 0,
-);
-
 async function updateAll() {
-  if (updatingAll.value) return;
-  const targets = (store.frames ?? []).filter(
-    (f) => f.agent?.connected && f.agent.update_available,
-  );
-  if (targets.length === 0) return;
+  const targets = updatable.value;
+  const ok = await confirm.ask({
+    title: `Update the agent on ${plural(targets.length)}?`,
+    message: 'Each agent downloads the new version, restarts and reconnects by itself.',
+    action: 'Update all',
+  });
+  if (!ok) return;
   updatingAll.value = true;
-  let started = 0;
   const failed: string[] = [];
-  // One at a time: the agent runs one apt-style job at a time, and a frame
-  // that answers "busy" should not take the next one with it.
-  for (const frame of targets) {
-    try {
-      await agentCall<MessageResult>(frame.id, 'agent.update');
-      started += 1;
-    } catch (e) {
-      failed.push(`${frameName(frame)}: ${agentErrorMessage(e)}`);
-    }
-  }
+  await Promise.all(
+    targets.map(async (f) => {
+      try {
+        await agentCall<MessageResult>(f.id, 'agent.update');
+      } catch (e) {
+        // A timeout is a slow download, not a failure.
+        if (!agentTimedOut(e)) failed.push(`${frameName(f)}: ${agentErrorMessage(e)}`);
+      }
+    }),
+  );
   updatingAll.value = false;
-  if (started > 0) {
-    toasts.show(
-      'success',
-      `Update started on ${started} frame${started === 1 ? '' : 's'}. Each reconnects with the new version on its own.`,
-    );
+  if (failed.length < targets.length) {
+    toasts.show('success', `Update sent to ${plural(targets.length - failed.length)}`);
   }
-  if (failed.length > 0) toasts.show('error', failed.join(' · '));
+  for (const text of failed) toasts.show('error', text);
 }
 
 // ── Tokens ──────────────────────────────────────────────────────────────────
 
-const pendingTokens = computed(
-  () => (enrollment.tokens ?? []).filter((t) => t.used_at === null),
-);
+const unused = computed(() => enrollment.tokens?.filter((t) => t.used_at === null) ?? []);
+const used = computed(() => enrollment.tokens?.filter((t) => t.used_at !== null) ?? []);
 
-const usedTokens = computed(
-  () => (enrollment.tokens ?? []).filter((t) => t.used_at !== null),
-);
-
-function expiryLabel(token: EnrollmentToken): string {
-  if (token.used_at !== null) return 'Used';
-  const ms = Date.parse(token.expires_at) - now.value;
-  if (ms <= 0) return 'Expired';
-  const hours = Math.floor(ms / 3_600_000);
-  if (hours >= 1) return `Expires in ${hours}h`;
-  return `Expires in ${Math.max(1, Math.floor(ms / 60_000))}m`;
+function tokenFrame(t: EnrollmentToken): string {
+  if (t.frame_id === null) return 'New frame';
+  const frame = store.frames?.find((f) => f.id === t.frame_id);
+  return frame ? frameName(frame) : `Frame ${t.frame_id}`;
 }
 
-async function revoke(token: EnrollmentToken) {
+function expiry(t: EnrollmentToken): string {
+  const left = Date.parse(t.expires_at) - now.value;
+  return left > 0 ? `expires in ${timeLeft(left)}` : 'expired';
+}
+
+async function revoke(t: EnrollmentToken) {
   try {
-    await enrollment.revoke(token.id);
-    toasts.show('success', 'Token revoked.');
+    await enrollment.revoke(t.id);
+    toasts.show('success', 'Token revoked');
   } catch (e) {
     toasts.failure(e);
+    // It may have been used in the meantime.
+    void enrollment.load();
   }
 }
 </script>
 
 <template>
-  <div>
-    <header class="head">
-      <div>
-        <h1>Frames</h1>
-        <p class="muted">
-          Every screen, its agent, and the tokens that enrol them.
-        </p>
-      </div>
-      <div class="head-actions">
-        <UiButton
-          variant="ghost"
-          :busy="refreshing"
-          aria-label="Refresh the list"
-          @click="refresh"
-        >
-          <RefreshCw
-            :size="16"
-            aria-hidden="true"
-          />
-          Refresh
-        </UiButton>
-        <UiButton
-          v-if="updatable > 0"
-          :busy="updatingAll"
-          data-test="update-all"
-          @click="updateAll"
-        >
-          Update all ({{ updatable }})
-        </UiButton>
-        <UiButton
-          variant="primary"
-          data-test="add-frame"
-          @click="adding = true"
-        >
-          Add a frame
-        </UiButton>
-      </div>
-    </header>
-
-    <p
-      v-if="store.error"
-      class="alert"
-      role="alert"
-    >
-      {{ store.error }}
-    </p>
-
-    <UiEmpty
-      v-if="store.frames !== null && store.frames.length === 0"
-      title="No frames yet"
-      text="Generate an enrollment token and run the install command on the frame's computer."
-    >
+  <header class="head">
+    <h1>Frames</h1>
+    <div class="actions">
+      <UiButton
+        :busy="refreshing"
+        @click="refresh"
+      >
+        <RotateCw
+          v-if="!refreshing"
+          :size="16"
+          aria-hidden="true"
+        />
+        Refresh
+      </UiButton>
+      <UiButton
+        v-if="store.frames?.length"
+        :busy="applying"
+        data-test="apply-defaults"
+        @click="applyDefaults"
+      >
+        Apply defaults to all
+      </UiButton>
+      <UiButton
+        v-if="updatable.length || updatingAll"
+        :busy="updatingAll"
+        data-test="update-all"
+        @click="updateAll"
+      >
+        <Download
+          v-if="!updatingAll"
+          :size="16"
+          aria-hidden="true"
+        />
+        Update all ({{ updatable.length }})
+      </UiButton>
       <UiButton
         variant="primary"
-        @click="adding = true"
+        data-test="add-frame"
+        @click="show('enroll', null)"
       >
-        Add a frame
+        <Plus
+          :size="16"
+          aria-hidden="true"
+        />
+        Add frame
       </UiButton>
-    </UiEmpty>
-
-    <div
-      v-else-if="store.frames !== null"
-      class="grid"
-      data-test="frames"
-    >
-      <FrameCard
-        v-for="frame in store.frames"
-        :key="frame.id"
-        :frame="frame"
-        :now="now"
-        manage
-        @configure="onConfigure"
-        @agent="onAgent"
-        @remove="onRemove"
-        @reenroll="onReenroll"
-      />
     </div>
+  </header>
 
-    <section
-      class="tokens"
-      data-test="tokens"
-    >
-      <h2>Enrollment tokens</h2>
-      <p
-        v-if="enrollment.error"
-        class="alert"
-        role="alert"
-      >
-        {{ enrollment.error }}
-      </p>
-      <p
-        v-else-if="pendingTokens.length === 0 && usedTokens.length === 0"
-        class="muted"
-      >
-        No tokens yet.
-      </p>
-      <ul
-        v-else
-        class="token-list"
-      >
-        <li
-          v-for="token in pendingTokens"
-          :key="token.id"
-        >
-          <span>
-            #{{ token.id }}
-            <span
-              class="muted"
-              :class="{ expired: expiryLabel(token) === 'Expired' }"
-            >{{ expiryLabel(token) }}</span>
-          </span>
-          <UiButton
-            variant="ghost"
-            :aria-label="`Revoke token ${token.id}`"
-            data-test="revoke"
-            @click="revoke(token)"
-          >
-            Revoke
-          </UiButton>
-        </li>
-        <li
-          v-for="token in usedTokens"
-          :key="token.id"
-        >
-          <span class="muted">
-            #{{ token.id }} · used
-            <template v-if="token.frame_id !== null">· frame #{{ token.frame_id }}</template>
-          </span>
-        </li>
-      </ul>
-    </section>
+  <p
+    v-if="store.error"
+    class="alert warn"
+    role="alert"
+  >
+    Couldn't refresh: {{ store.error }}.
+    <template v-if="store.updatedAt">
+      Showing what was there at {{ new Date(store.updatedAt).toLocaleTimeString() }}.
+    </template>
+  </p>
 
-    <ConfigureFrameDialog
-      :open="configureFrame !== null"
-      :frame="configureFrame"
-      @close="configureId = null"
-    />
-    <AgentPanel
-      :open="agentFrame !== null"
-      :frame="agentFrame"
-      @close="agentId = null"
-      @updated="onAgentUpdated"
-    />
-    <EnrollmentDialog
-      :open="adding || reenrollFrame !== null"
-      :frame-id="reenrollFrame?.id ?? null"
-      :frame-label="reenrollFrame ? frameName(reenrollFrame) : null"
-      @close="closeEnrollment"
+  <p
+    v-if="!store.frames && !store.error"
+    class="muted"
+  >
+    Loading…
+  </p>
+  <UiEmpty
+    v-else-if="store.frames?.length === 0"
+    title="No frames yet"
+    text="Add one: you get a command to run on its Pi."
+  />
+  <div
+    v-else-if="store.frames"
+    class="frames"
+  >
+    <FrameCard
+      v-for="f in store.frames"
+      :key="f.id"
+      :frame="f"
+      :now="now"
+      manage
+      @configure="show('configure', $event)"
+      @agent="show('agent', $event)"
+      @reenroll="show('enroll', $event)"
+      @remove="remove"
     />
   </div>
+
+  <section
+    class="tokens"
+    data-test="tokens"
+  >
+    <h2>Enrollment tokens</h2>
+    <p
+      v-if="enrollment.error"
+      class="alert warn"
+      role="alert"
+    >
+      Couldn't load the tokens: {{ enrollment.error }}
+    </p>
+    <p
+      v-if="enrollment.tokens && unused.length === 0"
+      class="muted"
+    >
+      No unused tokens.
+    </p>
+    <ul>
+      <li
+        v-for="t in unused"
+        :key="t.id"
+        data-test="unused-token"
+      >
+        <span>#{{ t.id }} · {{ tokenFrame(t) }} · <span class="muted">{{ expiry(t) }}</span></span>
+        <UiButton
+          :aria-label="`Revoke token ${t.id}`"
+          @click="revoke(t)"
+        >
+          Revoke
+        </UiButton>
+      </li>
+    </ul>
+    <details v-if="used.length">
+      <summary>Used ({{ used.length }})</summary>
+      <ul>
+        <li
+          v-for="t in used"
+          :key="t.id"
+          data-test="used-token"
+        >
+          <span>#{{ t.id }} · {{ tokenFrame(t) }} · <span class="muted">used {{ timeSince(t.used_at, now) }}</span></span>
+        </li>
+      </ul>
+    </details>
+  </section>
+
+  <ConfigureFrameDialog
+    :frame="frameFor('configure')"
+    @close="close"
+  />
+  <AgentPanel
+    :frame="frameFor('agent')"
+    @close="close"
+  />
+  <EnrollmentDialog
+    :open="enrollOpen"
+    :frame="frameFor('enroll')"
+    @close="close"
+  />
 </template>
 
 <style scoped>
 .head {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 1rem;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1.25rem;
 }
 
-h1 {
-  margin: 0;
-}
-
-.head p {
-  margin: 0.25rem 0 0;
-}
-
-.head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.grid {
+.frames {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr));
   gap: 1rem;
 }
 
 .tokens {
   margin-top: 2rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
 }
 
-h2 {
-  margin: 0 0 0.6rem;
-  font-size: 1.1rem;
-}
-
-.token-list {
+ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.token-list li {
+li {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.35rem 0;
+  padding: 0.4rem 0;
   border-bottom: 1px solid var(--border);
   font-size: 0.9rem;
+  overflow-wrap: anywhere;
 }
 
-.token-list li:last-child {
-  border-bottom: 0;
+details {
+  margin-top: 0.75rem;
 }
 
-.token-list .muted {
-  display: inline-flex;
-  gap: 0.5rem;
-}
-
-.expired {
-  color: var(--danger);
+summary {
+  cursor: pointer;
 }
 </style>

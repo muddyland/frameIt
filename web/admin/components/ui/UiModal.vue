@@ -9,7 +9,12 @@ import { onMounted, useId, useTemplateRef, watch } from 'vue';
  * The parent owns `open`. A click on the backdrop does nothing, so a stray tap
  * can't throw away a half-filled form.
  */
-const props = defineProps<{ open: boolean; title: string }>();
+const props = defineProps<{
+  open: boolean;
+  title: string;
+  /** For content that needs the room: a log, a picker. */
+  wide?: boolean;
+}>();
 const emit = defineEmits<{ close: [] }>();
 
 const dialog = useTemplateRef('dialog');
@@ -35,6 +40,7 @@ function onClose() {
   <dialog
     ref="dialog"
     class="modal"
+    :class="{ wide }"
     :aria-labelledby="titleId"
     @cancel.prevent="emit('close')"
     @close="onClose"
@@ -72,6 +78,10 @@ function onClose() {
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
+}
+
+.modal.wide {
+  width: min(46rem, calc(100vw - 2rem));
 }
 
 .modal::backdrop {

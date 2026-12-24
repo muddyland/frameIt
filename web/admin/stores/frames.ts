@@ -3,6 +3,7 @@ import { ref } from 'vue';
 
 import { api, ApiError } from '../api/client';
 import type { DashboardSummary, Frame, Settings } from '../api/types';
+import { sleep } from '../sleep';
 
 const DEFAULT_REFRESH_SECONDS = 30;
 /** The server's own lower bound for `dashboard_refresh_seconds`. */
@@ -37,9 +38,12 @@ export const useFramesStore = defineStore('frames', () => {
   let seq = 0;
   /** The highest refresh number whose answer has been written to the store. */
   let applied = 0;
+  /** Counts the changes made here, so a refresh can tell that one happened while it ran. */
+  let changes = 0;
 
-  async function refresh(signal?: AbortSignal) {
+  async function refresh(signal?: AbortSignal): Promise<void> {
     const n = ++seq;
+    const before = changes;
     const opts = { signal, timeoutMs: POLL_TIMEOUT_MS };
     const [f, s] = await Promise.allSettled([
       api.get<Frame[]>('/frames', opts),
@@ -49,6 +53,7 @@ export const useFramesStore = defineStore('frames', () => {
     // A newer refresh has already answered; this one is stale and must not
     // overwrite the store (or mark stale data as fresh via `updatedAt`).
     if (n < applied) return;
+    if (before !== changes) return refresh(signal);
     applied = n;
     if (f.status === 'fulfilled') {
       frames.value = f.value;
@@ -96,37 +101,36 @@ export const useFramesStore = defineStore('frames', () => {
     running = null;
   }
 
-  // ── Mutations (#11) ──────────────────────────────────────────────────────
-  // They answer with the new state, so the list is kept in step with the
-  // server instead of waiting for the next poll.
+  // ── Changes (#11) ────────────────────────────────────────────────────────
 
-  /** Patches one frame; the list takes the server's answer, status included. */
-  async function patchFrame(id: number, changes: FrameChanges): Promise<Frame> {
-    const updated = await api.patch<Frame>(`/frames/${id}`, changes);
-    if (frames.value) {
-      frames.value = frames.value.map((f) => (f.id === id ? updated : f));
-    }
+  /**
+   * Applies a change the server has confirmed. Refreshes already in flight may
+   * have been answered before it, so they ask again (see `refresh`): a slow
+   * poll must not bring a deleted frame back.
+   */
+  function change(edit: (list: Frame[]) => Frame[]) {
+    changes += 1;
+    if (frames.value) frames.value = edit(frames.value);
+  }
+
+  /** Changes one frame; the list takes the server's answer. */
+  async function patchFrame(id: number, changed: FrameChanges): Promise<Frame> {
+    const updated = await api.patch<Frame>(`/frames/${id}`, changed);
+    change((list) => list.map((f) => (f.id === id ? updated : f)));
     return updated;
   }
 
-  /** Deletes one frame; the list loses it once the server has. */
   async function deleteFrame(id: number): Promise<void> {
     await api.delete(`/frames/${id}`);
-    if (frames.value) {
-      frames.value = frames.value.filter((f) => f.id !== id);
-    }
+    change((list) => list.filter((f) => f.id !== id));
   }
 
-  /** Asks a kiosk to show the next item or reload its content. */
-  async function sendCommand(id: number, command: 'next' | 'refresh'): Promise<void> {
-    await api.post(`/frames/${id}/command`, { command });
-  }
-
-  /** Puts the default settings on every frame; answers how many changed. */
+  /** Puts the default settings on every frame; answers how many there are. */
   async function applyDefaults(): Promise<number> {
-    const res = await api.post<{ updated: number }>('/frames/apply-defaults');
+    const { updated } = await api.post<{ updated: number }>('/frames/apply-defaults');
+    changes += 1;
     await refresh();
-    return res.updated;
+    return updated;
   }
 
   return {
@@ -139,22 +143,9 @@ export const useFramesStore = defineStore('frames', () => {
     stop,
     patchFrame,
     deleteFrame,
-    sendCommand,
     applyDefaults,
   };
 });
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener('abort', done);
-  });
-}
 
 function message(e: unknown): string {
   return e instanceof ApiError ? e.message : String(e);

@@ -11,7 +11,7 @@ import {
   SkipForward,
   Trash2,
 } from '@lucide/vue';
-import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch, type Ref } from 'vue';
 
 import { api } from '../api/client';
 import type { Frame } from '../api/types';
@@ -26,9 +26,8 @@ import UiButton from './ui/UiButton.vue';
 const { frame, now, manage = false } = defineProps<{ frame: Frame; now: number; manage?: boolean }>();
 
 /**
- * The frames page (#11) owns the dialogs: Configure and the agent panel open
- * there, Delete asks first, and Re-enrolment makes a token for this frame.
- * The dashboard keeps the plain card: Next works, Configure is a link.
+ * With `manage`, the frames page's buttons (#11); that page owns the dialogs.
+ * Without it, the dashboard's: Next, and a link to the frames page.
  */
 const emit = defineEmits<{
   configure: [Frame];
@@ -54,63 +53,48 @@ const agentText = computed(() => {
   return `Agent disconnected, last seen ${timeSince(frame.agent?.last_seen ?? null, now)}`;
 });
 
-const agentHint = computed(() => {
-  if (agent.value === 'connected') return `Agent on ${name.value}`;
-  if (agent.value === 'none') return `No agent is enrolled for ${name.value}`;
-  return `The agent on ${name.value} is disconnected`;
-});
+/** Next does nothing on a pinned frame. */
+const pinned = computed(() => manage && frame.content_mode === 'pinned');
 
-async function skip() {
-  skipping.value = true;
+/** `next` or `refresh`, to the kiosks that are connected right now. */
+async function send(command: 'next' | 'refresh', busy: Ref<boolean>, done: string) {
+  busy.value = true;
   try {
-    await api.post(`/frames/${frame.id}/command`, { command: 'next' });
-    toasts.show('success', `${name.value}: showing the next item`);
+    await api.post(`/frames/${frame.id}/command`, { command });
+    toasts.show('success', `${name.value}: ${done}`);
   } catch (e) {
     toasts.failure(e);
   } finally {
-    skipping.value = false;
+    busy.value = false;
   }
 }
 
-async function refresh() {
-  refreshing.value = true;
-  try {
-    await api.post(`/frames/${frame.id}/command`, { command: 'refresh' });
-    toasts.show('success', `${name.value}: refreshing`);
-  } catch (e) {
-    toasts.failure(e);
-  } finally {
-    refreshing.value = false;
-  }
-}
+const skip = () => send('next', skipping, 'showing the next item');
+const refresh = () => send('refresh', refreshing, 'refreshing');
 
-// The one-item menu. Closes on a click outside and on Escape, as a native
-// one would; the card grid has no room for a persistent row of six buttons.
+// The menu closes on a click elsewhere and on Escape. Not a popover, like the
+// account menu: that would sit in the top layer and need placing by script.
 const menuOpen = ref(false);
 const menuRoot = useTemplateRef('menuRoot');
 
-function onDocClick(e: Event) {
-  if (menuOpen.value && !menuRoot.value?.contains(e.target as Node)) menuOpen.value = false;
+function onDocClick(e: MouseEvent) {
+  if (!menuRoot.value?.contains(e.target as Node)) menuOpen.value = false;
 }
 
-function onDocKey(e: Event) {
-  if ((e as KeyboardEvent).key === 'Escape') menuOpen.value = false;
+function onDocKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return;
+  menuOpen.value = false;
+  menuRoot.value?.querySelector('button')?.focus();
 }
 
-watch(menuOpen, (open) => {
-  if (open) {
-    document.addEventListener('click', onDocClick);
-    document.addEventListener('keydown', onDocKey);
-  } else {
-    document.removeEventListener('click', onDocClick);
-    document.removeEventListener('keydown', onDocKey);
-  }
-});
+function listen(on: boolean) {
+  const change = on ? document.addEventListener : document.removeEventListener;
+  change.call(document, 'click', onDocClick as EventListener);
+  change.call(document, 'keydown', onDocKey as EventListener);
+}
 
-onBeforeUnmount(() => {
-  document.removeEventListener('click', onDocClick);
-  document.removeEventListener('keydown', onDocKey);
-});
+watch(menuOpen, listen);
+onBeforeUnmount(() => listen(false));
 
 function pickReenroll() {
   menuOpen.value = false;
@@ -211,8 +195,8 @@ function pickReenroll() {
         </UiBadge>
       </div>
       <div
+        v-if="!manage"
         class="buttons"
-        :class="{ manage }"
       >
         <UiButton
           :busy="skipping"
@@ -224,97 +208,9 @@ function pickReenroll() {
             :size="16"
             aria-hidden="true"
           />
-          <template v-if="!manage">
-            Next
-          </template>
+          Next
         </UiButton>
-        <template v-if="manage">
-          <UiButton
-            :busy="refreshing"
-            class="icon-only"
-            :title="`Refresh ${name}`"
-            :aria-label="`Refresh content on ${name}`"
-            @click="refresh"
-          >
-            <RefreshCw
-              v-if="!refreshing"
-              :size="16"
-              aria-hidden="true"
-            />
-          </UiButton>
-          <UiButton
-            class="icon-only"
-            :title="`Configure ${name}`"
-            :aria-label="`Configure ${name}`"
-            @click="emit('configure', frame)"
-          >
-            <Settings
-              :size="16"
-              aria-hidden="true"
-            />
-          </UiButton>
-          <UiButton
-            class="icon-only"
-            :disabled="agent !== 'connected'"
-            :title="agentHint"
-            :aria-label="agentHint"
-            @click="emit('agent', frame)"
-          >
-            <Cpu
-              :size="16"
-              aria-hidden="true"
-            />
-          </UiButton>
-          <UiButton
-            variant="danger"
-            class="icon-only"
-            :title="`Delete ${name}`"
-            :aria-label="`Delete ${name}`"
-            @click="emit('remove', frame)"
-          >
-            <Trash2
-              :size="16"
-              aria-hidden="true"
-            />
-          </UiButton>
-          <div
-            ref="menuRoot"
-            class="menu-wrap"
-          >
-            <UiButton
-              variant="ghost"
-              class="icon-only"
-              aria-haspopup="menu"
-              :aria-expanded="menuOpen"
-              :title="`More actions for ${name}`"
-              :aria-label="`More actions for ${name}`"
-              @click="menuOpen = !menuOpen"
-            >
-              <MoreVertical
-                :size="16"
-                aria-hidden="true"
-              />
-            </UiButton>
-            <ul
-              v-if="menuOpen"
-              class="menu"
-              role="menu"
-            >
-              <li>
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-test="reenroll"
-                  @click="pickReenroll"
-                >
-                  Re-enrol agent
-                </button>
-              </li>
-            </ul>
-          </div>
-        </template>
         <UiButton
-          v-else
           :to="{ name: 'frames' }"
           :aria-label="`Configure ${name}`"
         >
@@ -325,6 +221,97 @@ function pickReenroll() {
           Configure
         </UiButton>
       </div>
+      <template v-else>
+        <div class="buttons">
+          <UiButton
+            :aria-label="`Configure ${name}`"
+            @click="emit('configure', frame)"
+          >
+            <Settings
+              :size="16"
+              aria-hidden="true"
+            />
+            Configure
+          </UiButton>
+          <UiButton
+            :disabled="agent !== 'connected'"
+            :title="agent === 'connected' ? undefined : agentText"
+            :aria-label="`Agent on ${name}`"
+            @click="emit('agent', frame)"
+          >
+            <Cpu
+              :size="16"
+              aria-hidden="true"
+            />
+            Agent
+          </UiButton>
+        </div>
+        <div class="buttons icons">
+          <UiButton
+            :busy="skipping"
+            :disabled="pinned"
+            :title="pinned ? 'This frame is pinned to one item' : 'Next item'"
+            :aria-label="`Next item on ${name}`"
+            @click="skip"
+          >
+            <SkipForward
+              v-if="!skipping"
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <UiButton
+            :busy="refreshing"
+            title="Reload the frame's content"
+            :aria-label="`Refresh ${name}`"
+            @click="refresh"
+          >
+            <RefreshCw
+              v-if="!refreshing"
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <UiButton
+            title="Delete"
+            :aria-label="`Delete ${name}`"
+            @click="emit('remove', frame)"
+          >
+            <Trash2
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
+          <div
+            ref="menuRoot"
+            class="menu-root"
+          >
+            <UiButton
+              title="More"
+              :aria-expanded="menuOpen"
+              :aria-label="`More for ${name}`"
+              @click="menuOpen = !menuOpen"
+            >
+              <MoreVertical
+                :size="16"
+                aria-hidden="true"
+              />
+            </UiButton>
+            <div
+              v-if="menuOpen"
+              class="menu"
+            >
+              <button
+                type="button"
+                data-test="reenroll"
+                @click="pickReenroll"
+              >
+                Re-enroll this frame
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
     </div>
   </article>
 </template>
@@ -334,7 +321,6 @@ function pickReenroll() {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
@@ -349,6 +335,9 @@ function pickReenroll() {
   display: grid;
   place-items: center;
   height: 10rem;
+  /* Clipped here and not on the card, which would cut off its menu. */
+  overflow: hidden;
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
   background: var(--bg);
 }
 
@@ -447,50 +436,37 @@ h2 {
   flex: 1;
 }
 
-/* The manage row is icons: six of them do not fit as words, and the title
-   and aria-label carry what the word would have. */
-.buttons.manage {
-  flex-wrap: wrap;
-}
-
-.buttons.manage > * {
-  flex: none;
-}
-
-.icon-only {
-  min-width: 2.25rem;
-  padding: 0.4rem;
-}
-
-.menu-wrap {
+.menu-root {
   position: relative;
 }
 
+.menu-root > .btn {
+  width: 100%;
+}
+
+/* Upwards: below the last card is the phone's tab bar. */
 .menu {
   position: absolute;
-  top: calc(100% + 0.25rem);
   right: 0;
+  bottom: calc(100% + 0.25rem);
   z-index: 5;
-  min-width: 10rem;
-  margin: 0;
-  padding: 0.25rem;
+  padding: 0.35rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-s);
-  background: var(--surface);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 25%);
-  list-style: none;
+  background: var(--surface-2);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 45%);
 }
 
 .menu button {
-  width: 100%;
-  padding: 0.4rem 0.6rem;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
   border: 0;
   border-radius: var(--radius-s);
   background: transparent;
-  color: var(--text);
+  color: inherit;
   font: inherit;
   font-size: 0.9rem;
-  text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 

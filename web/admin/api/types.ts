@@ -156,7 +156,7 @@ export interface EnrollmentToken {
   created_at: string;
   expires_at: string;
   used_at: string | null;
-  /** The frame the token became, once it was spent. */
+  /** The frame it is for (a re-enrollment), or the one it became once it was used. */
   frame_id: number | null;
 }
 

@@ -31,11 +31,12 @@ export const useToastStore = defineStore('toasts', () => {
   /**
    * Shows a failed action. Quiet for a 401, which already sends the user to
    * the login page with a notice, and for a request the UI itself aborted.
+   * `text` replaces the error's own message.
    */
-  function failure(e: unknown) {
+  function failure(e: unknown, text = e instanceof Error ? e.message : String(e)) {
     if (e instanceof ApiError && e.status === 401) return;
     if (e instanceof Error && e.name === 'AbortError') return;
-    show('error', e instanceof Error ? e.message : String(e));
+    show('error', text);
   }
 
   return { items, show, dismiss, failure };
