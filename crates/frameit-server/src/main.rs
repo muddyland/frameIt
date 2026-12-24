@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use frameit_server::startup_lock::StartupLock;
 use frameit_server::workers::Workers;
 use frameit_server::{app_state, config, healthcheck, hub, legacy_import, router, time, version};
 use tracing_subscriber::EnvFilter;
@@ -79,6 +80,13 @@ fn serve() -> ExitCode {
         }
     };
     let bind = config.bind;
+    let startup_lock = match StartupLock::take(&config.data_dir) {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!("cannot lock {}: {e}", config.data_dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(r) => r,
         Err(e) => {
@@ -88,7 +96,7 @@ fn serve() -> ExitCode {
     };
     runtime.block_on(async move {
         // Before anything creates a v2 database.
-        match legacy_import::run(&config.data_dir, time::now()).await {
+        match legacy_import::run(&startup_lock, time::now()).await {
             Ok(None) => {}
             Ok(Some(report)) => {
                 for (what, n) in &report.counts {
@@ -110,6 +118,8 @@ fn serve() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        // The database is there and migrated: the next server can start.
+        drop(startup_lock);
         let listener = match tokio::net::TcpListener::bind(bind).await {
             Ok(l) => l,
             Err(e) => {
