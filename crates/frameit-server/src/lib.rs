@@ -34,6 +34,7 @@ pub mod security;
 pub mod selection;
 pub mod session;
 pub mod settings;
+pub mod startup_lock;
 pub mod state;
 pub mod throttle;
 pub mod time;

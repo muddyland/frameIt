@@ -7,8 +7,10 @@
 
 mod common;
 
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -18,7 +20,9 @@ use frameit_server::healthcheck;
 use frameit_server::hub::HubOptions;
 use frameit_server::legacy_import::{self, LEGACY_FILE, MARKER_FILE, Report};
 use frameit_server::session::credential_hash;
+use frameit_server::startup_lock::StartupLock;
 use frameit_server::time::rfc3339;
+use nix::fcntl::{Flock, FlockArg};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
@@ -87,9 +91,13 @@ async fn open(path: &Path) -> SqliteConnection {
         .unwrap()
 }
 
+async fn run(dir: &Path) -> Option<Report> {
+    let lock = StartupLock::take(dir).unwrap();
+    legacy_import::run(&lock, NOW).await.unwrap()
+}
+
 async fn import(dir: &Path) -> Report {
-    let report = legacy_import::run(dir, NOW).await.unwrap();
-    report.expect("an import")
+    run(dir).await.expect("an import")
 }
 
 /// The names in `dir`, without the ones SQLite makes next to an open database.
@@ -427,11 +435,10 @@ async fn only_a_v1_database_is_imported() {
     ] {
         let dir = tmp.path().join(case);
         legacy(&dir, sql).await;
-        let report = legacy_import::run(&dir, NOW).await.unwrap();
-        assert!(report.is_none(), "{case}");
+        assert!(run(&dir).await.is_none(), "{case}");
         assert_eq!(files(&dir), [LEGACY_FILE], "{case}");
     }
-    assert!(legacy_import::run(tmp.path(), NOW).await.unwrap().is_none());
+    assert!(run(tmp.path()).await.is_none());
 }
 
 // ── v2 on an imported database ──────────────────────────────────────────────
@@ -541,28 +548,68 @@ fn refuses_to_start(root: &Path) -> String {
     text(&out.stdout) + &text(&out.stderr)
 }
 
+/// A server on an address of its own, with its log in a pipe.
+struct Running {
+    child: Child,
+    addr: SocketAddr,
+}
+
+/// Starts `n` servers at the same time.
+fn spawn(root: &Path, n: usize) -> Vec<Running> {
+    // The port was free a moment ago. On 127.0.0.1 another test's server could
+    // get it in between, and there are many here, so each has its own address.
+    static NEXT: AtomicU8 = AtomicU8::new(1);
+    let addrs: Vec<SocketAddr> = (0..n)
+        .map(|_| {
+            let ip = Ipv4Addr::new(127, 46, 0, NEXT.fetch_add(1, Ordering::Relaxed));
+            let port = TcpListener::bind((ip, 0)).unwrap();
+            port.local_addr().unwrap()
+        })
+        .collect();
+    addrs
+        .into_iter()
+        .map(|addr| Running {
+            child: server(root)
+                .env("FRAMEIT_BIND", addr.to_string())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+            addr,
+        })
+        .collect()
+}
+
+/// Waits until all of them are healthy, stops them and returns their logs.
+fn healthy_then_stopped(mut servers: Vec<Running>) -> Vec<String> {
+    let limit = Instant::now() + Duration::from_secs(20);
+    let mut results = Vec::new();
+    for s in &mut servers {
+        let mut healthy = healthcheck::check(s.addr, Duration::from_secs(1));
+        while healthy.is_err() && Instant::now() < limit && s.child.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+            healthy = healthcheck::check(s.addr, Duration::from_secs(1));
+        }
+        results.push(healthy);
+    }
+    // All are stopped before anything can panic: a server that is left behind
+    // outlives the test.
+    let mut logs = Vec::new();
+    for s in servers {
+        // Fails when the server is gone, which the status below shows.
+        let _ = kill(Pid::from_raw(s.child.id() as i32), Signal::SIGTERM);
+        let out = s.child.wait_with_output().unwrap();
+        logs.push((out.status, text(&out.stdout)));
+    }
+    for (healthy, (status, log)) in results.iter().zip(&logs) {
+        assert!(healthy.is_ok(), "{healthy:?}, {status}: {log}");
+        assert!(status.success(), "{status}: {log}");
+    }
+    logs.into_iter().map(|(_, log)| log).collect()
+}
+
 /// Starts the server, waits until it is healthy and stops it.
 fn starts(root: &Path) {
-    // A port that was free a moment ago.
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let mut child = server(root)
-        .env("FRAMEIT_BIND", addr.to_string())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let limit = Instant::now() + Duration::from_secs(20);
-    let mut healthy = healthcheck::check(addr, Duration::from_secs(1));
-    while healthy.is_err() && Instant::now() < limit {
-        std::thread::sleep(Duration::from_millis(20));
-        healthy = healthcheck::check(addr, Duration::from_secs(1));
-    }
-    kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
-    let status = child.wait().unwrap();
-    healthy.unwrap();
-    assert!(status.success(), "{status}");
+    healthy_then_stopped(spawn(root, 1));
 }
 
 #[tokio::test]
@@ -669,6 +716,62 @@ async fn a_running_v1_is_not_imported() {
     v1.close().await.unwrap();
     starts(root);
     assert!(dir.join(DB_FILE).exists());
+}
+
+/// As when a container is replaced: the old server and the new one overlap.
+#[test]
+fn servers_started_together_on_an_empty_directory_all_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    for round in 0..20 {
+        healthy_then_stopped(spawn(&tmp.path().join(round.to_string()), 2));
+    }
+}
+
+#[tokio::test]
+async fn servers_started_together_on_a_v1_database_import_it_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    for round in 0..20 {
+        let root = tmp.path().join(round.to_string());
+        let dir = root.join("data");
+        legacy(&dir, "").await;
+
+        let logs = healthy_then_stopped(spawn(&root, 2));
+        // Two imports in the same second would leave one backup.
+        let imports = logs
+            .iter()
+            .filter(|l| l.contains("from FrameIT v1: 3 frames"));
+        assert_eq!(imports.count(), 1, "{logs:?}");
+        let left = files(&dir);
+        let backups = left.iter().filter(|f| f.contains(".v1-backup-"));
+        assert_eq!(backups.count(), 1, "{left:?}");
+        assert_eq!(left.len(), 5, "{left:?}");
+    }
+}
+
+/// The lock is v1's as well, so this takes it the way v1 does, by name.
+#[tokio::test]
+async fn a_server_looks_at_the_databases_only_with_the_startup_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dir) = (tmp.path(), tmp.path().join("data"));
+    std::fs::create_dir(&dir).unwrap();
+    let file = std::fs::File::create(dir.join(".startup.lock")).unwrap();
+    let lock = Flock::lock(file, FlockArg::LockExclusive).unwrap();
+
+    let servers = spawn(root, 1);
+    // The last thing a server does before it needs the lock.
+    let limit = Instant::now() + Duration::from_secs(20);
+    while !dir.join("secret.key").exists() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let made = dir.join(DB_FILE).exists();
+    // Not there when the server started. It is imported only if the server
+    // looks for it after it has the lock.
+    legacy(&dir, "").await;
+    drop(lock);
+    healthy_then_stopped(servers);
+    assert!(!made, "made a database without the lock");
+    assert!(dir.join(MARKER_FILE).exists(), "didn't import");
 }
 
 #[tokio::test]

@@ -45,6 +45,10 @@ single connection and reads through a read-only pool, so no request ever sees
 "database is locked" (see `src/db.rs`). Migrations live in `migrations/`,
 are embedded in the binary with `sqlx::migrate!`, and run at start.
 
+Servers that start on one `DATA_DIR` at the same time, as when a container is
+replaced, take turns: each holds a lock on `DATA_DIR/.startup.lock` until its
+database is open (see `src/startup_lock.rs`).
+
 Queries are plain `sqlx::query`/`query_as` with `FromRow`, not the `query!`
 macros: those need a live database or a committed `.sqlx/` cache at compile
 time, which the cross build in `Dockerfile.v2` doesn't have.
