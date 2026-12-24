@@ -55,6 +55,10 @@ e2e:v2:
   # The job measures around 8 minutes; the cap only catches a hang.
   timeout: 15m
   script:
+    # The docker image is Alpine and ships no bash; ci/e2e_test.sh is bash
+    # (mapfile, arrays, [[ ]], pipefail). Everything else it drives runs in
+    # containers, so this only equips the job container itself.
+    - apk add --no-cache bash
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
     - docker pull "$IMAGE"
     - bash ci/e2e_test.sh "$IMAGE"
