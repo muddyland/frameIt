@@ -93,6 +93,11 @@ answers an anonymous request with anything but 401.
   `frame_id` the token creates a new frame from the default settings; with it,
   the frame keeps its id and settings and gets a new agent credential, and the
   old one stops working at once.
+- `GET /install.sh` is the Pi installer that command downloads
+  (`src/install.sh`, embedded in the binary). It is public and holds no secret:
+  only this server's address is filled in, and the token is passed on the
+  command line. What it does, and how to undo it, is in
+  `crates/frameit-agent/README.md`.
 - Ten enrollment attempts in five minutes from one client address lock it out
   for five minutes, separately from logins.
 - Agents connect to `/api/agents/ws`. The credential is checked before the
