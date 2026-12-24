@@ -279,7 +279,7 @@ async fn values_v2_does_not_allow_become_the_default() {
     legacy(
         dir,
         "UPDATE frame SET rotation = 45, content_mode = 'slideshow', pinned_type = 'video', \
-         interval_seconds = 5 WHERE id = 1; \
+         pinned_id = 1.5, interval_seconds = 5 WHERE id = 1; \
          UPDATE frame SET rotation = NULL, content_mode = NULL, interval_seconds = NULL, \
          show_now_playing = NULL, name = NULL WHERE id = 2; \
          UPDATE poster SET sort_order = NULL, active = NULL, created_at = NULL, \
@@ -287,7 +287,7 @@ async fn values_v2_does_not_allow_become_the_default() {
          UPDATE trailer SET cache_status = 'downloading' WHERE id = 1; \
          UPDATE trailer SET cache_status = 'queued', created_at = 'yesterday' WHERE id = 2; \
          UPDATE settings SET pool_order = 'shuffle', default_rotation = 1, \
-         now_playing_webhook_token = NULL; \
+         default_pinned_id = 'abc', now_playing_webhook_token = NULL; \
          UPDATE now_playing SET state = 'buffering', updated_at = NULL; \
          INSERT INTO frame_log VALUES (7, 99, 'poster', 1, '2026-12-20 11:00:00.000000'); \
          INSERT INTO frame_log VALUES (8, 1, 'poster', 1, NULL);",
@@ -303,10 +303,12 @@ async fn values_v2_does_not_allow_become_the_default() {
         [
             replaced("frame.content_mode"),
             replaced("frame.interval_seconds"),
+            replaced("frame.pinned_id"),
             replaced("frame.pinned_type"),
             replaced("frame.rotation"),
             replaced("now_playing.state"),
             "poster 1: v2 can't show a file named \"my photo.jpg\", upload it again".to_owned(),
+            replaced("settings.default_pinned_id"),
             replaced("settings.default_rotation"),
             replaced("settings.pool_order"),
         ]
@@ -322,16 +324,17 @@ async fn values_v2_does_not_allow_become_the_default() {
         "rotation",
         "content_mode",
         "pinned_type",
+        "pinned_id",
         "interval_seconds",
         "show_now_playing",
     ];
     assert_eq!(
         json!(pick(&frames[0], &keys)),
-        json!(["Living room", 0, "pool", null, 10, 1])
+        json!(["Living room", 0, "pool", null, null, 10, 1])
     );
     assert_eq!(
         json!(pick(&frames[1], &keys)),
-        json!([null, 0, "pool", "poster", 300, 0])
+        json!([null, 0, "pool", "poster", 1, 300, 0])
     );
     let posters = rows(&mut v2, "poster").await;
     assert_eq!(
@@ -346,8 +349,16 @@ async fn values_v2_does_not_allow_become_the_default() {
     );
     assert_eq!(json!(pick(&trailers[1], &keys)), json!([null, 1, NOW]));
     let settings = rows(&mut v2, "settings").await;
-    let keys = ["pool_order", "default_rotation", "now_playing_token_hash"];
-    assert_eq!(json!(pick(&settings[0], &keys)), json!(["random", 0, null]));
+    let keys = [
+        "pool_order",
+        "default_rotation",
+        "default_pinned_id",
+        "now_playing_token_hash",
+    ];
+    assert_eq!(
+        json!(pick(&settings[0], &keys)),
+        json!(["random", 0, null, null])
+    );
     let playing = rows(&mut v2, "now_playing").await;
     assert_eq!(
         json!(pick(&playing[0], &["state", "updated_at"])),
@@ -501,6 +512,42 @@ async fn v2_works_with_what_was_imported() {
     let r = s.send(req).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["frames_signalled"], 1);
+}
+
+/// SQLite keeps text in an INTEGER column, and v2 can't read a row that has some:
+/// one such frame made the whole list a 500.
+#[tokio::test]
+async fn a_pinned_id_that_is_not_a_number_does_not_break_the_frames() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("config");
+    legacy(
+        &dir,
+        "UPDATE frame SET pinned_id = 'abc' WHERE id = 2; \
+         UPDATE settings SET default_pinned_id = 'abc'",
+    )
+    .await;
+    let report = import(&dir).await;
+    assert_eq!(
+        report.warnings,
+        [
+            "settings.default_pinned_id: 1 value(s) that v2 doesn't allow were replaced",
+            "frame.pinned_id: 1 value(s) that v2 doesn't allow were replaced",
+        ]
+    );
+
+    let s = TestServer::in_dir(tmp, &[], HubOptions::default()).await;
+    let (mut admin, r) = s.login(PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for uri in ["/api/frames", "/api/frames/2", "/api/settings"] {
+        let r = admin.get(uri).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+    }
+    let frame = admin.get("/api/frames/2").await.json();
+    assert_eq!(frame["pinned_id"], Value::Null);
+    // Still set to "pinned", but with nothing pinned it shows the pool.
+    assert_eq!(frame["content_mode"], "pinned");
+    let r = s.kiosk(2, "next").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }
 
 // ── The binary ──────────────────────────────────────────────────────────────

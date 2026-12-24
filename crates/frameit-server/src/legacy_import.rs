@@ -295,9 +295,10 @@ fn read_only_uri(path: &Path) -> String {
 ///
 /// v1's columns allow more than v2's: most may be NULL, which v1 reads as the
 /// default, and versions before the hardened release stored some values
-/// unchecked. Those become the default too, see [`CHECKED`]. v1 stores UTC as
-/// `YYYY-MM-DD HH:MM:SS.ffffff`; the fraction is cut off, because SQLite would
-/// round it.
+/// unchecked. Those become the default too, see [`CHECKED`]. That includes text
+/// and fractions in an INTEGER column: SQLite keeps them, and v2 then can't read
+/// the row. v1 stores UTC as `YYYY-MM-DD HH:MM:SS.ffffff`; the fraction is cut
+/// off, because SQLite would round it.
 const STEPS: &[(&str, &str)] = &[
     (
         "admin users",
@@ -316,7 +317,7 @@ const STEPS: &[(&str, &str)] = &[
          CASE WHEN default_rotation IN (0, 90, 180, 270) THEN default_rotation ELSE 0 END, \
          CASE WHEN default_content_mode IN ('pool', 'pinned') THEN default_content_mode ELSE 'pool' END, \
          CASE WHEN default_pinned_type IN ('poster', 'trailer') THEN default_pinned_type END, \
-         default_pinned_id, \
+         CASE WHEN typeof(default_pinned_id) = 'integer' THEN default_pinned_id END, \
          CASE WHEN pool_order IN ('random', 'sequential') THEN pool_order ELSE 'random' END, \
          trailer_weight_percent, dashboard_refresh_seconds, signal_poll_seconds, \
          log_retention_days, default_title_above_options, default_title_below_options, \
@@ -353,7 +354,8 @@ const STEPS: &[(&str, &str)] = &[
          MIN(MAX(COALESCE(interval_seconds, 300), 10), 86400), \
          CASE WHEN content_mode IN ('pool', 'pinned') THEN content_mode ELSE 'pool' END, \
          CASE WHEN pinned_type IN ('poster', 'trailer') THEN pinned_type END, \
-         pinned_id, COALESCE(show_now_playing, 0) <> 0 FROM legacy.frame",
+         CASE WHEN typeof(pinned_id) = 'integer' THEN pinned_id END, \
+         COALESCE(show_now_playing, 0) <> 0 FROM legacy.frame",
     ),
     (
         "now playing",
@@ -380,11 +382,13 @@ const CHECKED: &[(&str, &str)] = &[
     ("settings", "default_rotation"),
     ("settings", "default_content_mode"),
     ("settings", "default_pinned_type"),
+    ("settings", "default_pinned_id"),
     ("settings", "pool_order"),
     ("frame", "rotation"),
     ("frame", "interval_seconds"),
     ("frame", "content_mode"),
     ("frame", "pinned_type"),
+    ("frame", "pinned_id"),
     ("now_playing", "state"),
 ];
 
