@@ -16,6 +16,8 @@ export function useAgentSession(frameId: number, name: () => string) {
   const signal = unmountSignal();
   /** The newest answer was "agent offline". The panel polls, so this follows the agent. */
   const offline = ref(false);
+  /** Goes up when the agent is known to be back, so the sections don't wait for the next poll. */
+  const returns = ref(0);
 
   async function call<T>(method: string, params: unknown, until?: AbortSignal): Promise<T> {
     try {
@@ -37,6 +39,12 @@ export function useAgentSession(frameId: number, name: () => string) {
    * agent already has it), so it isn't aborted, and its outcome is a toast.
    */
   const act = <T>(method: string, params: unknown = {}) => call<T>(method, params);
+
+  /** Something other than a call has shown that the agent is connected again. */
+  function returned() {
+    offline.value = false;
+    returns.value += 1;
+  }
 
   /** The answer to a method that only reads: the last good one, and why a newer try failed. */
   function reading<T>(method: string) {
@@ -72,7 +80,7 @@ export function useAgentSession(frameId: number, name: () => string) {
   const failed = (e: unknown, text = agentErrorMessage(e)) =>
     toasts.failure(e, `${name()}: ${text}`);
 
-  return { frameId, signal, offline, act, reading, succeeded, failed };
+  return { frameId, signal, offline, returns, returned, act, reading, succeeded, failed };
 }
 
 export type AgentSession = ReturnType<typeof useAgentSession>;

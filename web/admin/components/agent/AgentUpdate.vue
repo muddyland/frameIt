@@ -50,6 +50,7 @@ const isUpdated = (f: Frame) => f.agent?.connected === true && !f.agent.update_a
 function finish(f: Frame) {
   updatedTo.value = f.agent?.version ?? '';
   state.value = 'done';
+  session.returned();
 }
 
 async function update() {

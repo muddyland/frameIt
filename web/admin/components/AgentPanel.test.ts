@@ -412,6 +412,29 @@ describe('agent update', () => {
     expect(has('update-agent')).toBe(false);
   });
 
+  it('shows the new version at once, not "offline" until the next poll', async () => {
+    let updated = false;
+    await open(
+      {
+        ...accepted,
+        [relay('system.info')]: () =>
+          updated ? json({ result: { ...INFO, version: '2.0.0+new' } }) : json({ result: INFO }),
+        'GET /frames/1': () => json(updated ? UPDATED : OUTDATED),
+        [relay('wifi.scan')]: offline,
+      },
+      OUTDATED,
+    );
+    await click('update-agent');
+    await click('wifi-scan');
+    expect(has('offline')).toBe(true);
+    updated = true;
+    await vi.advanceTimersByTimeAsync(3_000);
+    await flushPromises();
+    expect(get('update-text').text()).toBe('Updated to 2.0.0+new.');
+    expect(has('offline')).toBe(false);
+    expect(get('system').text()).toContain('2.0.0+new');
+  });
+
   it('gives up after 60 s, but still notices a late one', async () => {
     const calls = await open({ ...accepted, 'GET /frames/1': () => json(OUTDATED) }, OUTDATED);
     await click('update-agent');

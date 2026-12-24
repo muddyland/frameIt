@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Power, RotateCw } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import type { AgentSession } from '../../agentSession';
 import type {
@@ -47,6 +47,10 @@ async function poll() {
   }
 }
 void poll();
+watch(session.returns, () => {
+  void info.load();
+  void services.load();
+});
 
 const percent = (v: number) => `${v.toFixed(1)}%`;
 
@@ -62,7 +66,7 @@ const stats = computed(() => {
     ['Hostname', i.hostname],
     ['Agent', i.version],
     ['Architecture', i.arch],
-    ['System', i.os],
+    ['OS', i.os],
   ];
 });
 
@@ -270,6 +274,12 @@ li {
   justify-content: space-between;
   gap: 0.75rem;
   padding: 0.25rem 0;
+}
+
+/* The dot and its text may wrap, or the button leaves a narrow dialog. */
+li > .status {
+  flex-wrap: wrap;
+  white-space: normal;
 }
 
 .row {
