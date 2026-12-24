@@ -9,6 +9,7 @@ import UiEmpty from '../components/ui/UiEmpty.vue';
 import UiField from '../components/ui/UiField.vue';
 import UiToggle from '../components/ui/UiToggle.vue';
 import type { Poster } from '../api/types';
+import { useInlineEdit } from '../inlineEdit';
 import { useConfirmStore } from '../stores/confirm';
 import { usePostersStore } from '../stores/posters';
 import { useToastStore } from '../stores/toasts';
@@ -84,7 +85,7 @@ async function setActive(p: Poster, active: boolean) {
 // ── Inline edit: the banner text, keeping null and "" apart ───────────────
 // One card at a time turns into the form.
 
-const editingId = ref<number | null>(null);
+const { editingId, formId, buttonId, open, close, closer } = useInlineEdit();
 const editAbove = ref('');
 const editBelow = ref('');
 const editAboveDefault = ref(false);
@@ -92,16 +93,17 @@ const editBelowDefault = ref(false);
 const savingEdit = ref(false);
 
 function openEdit(p: Poster) {
-  editingId.value = p.id;
   editAboveDefault.value = p.title_above === null;
   editAbove.value = p.title_above ?? '';
   editBelowDefault.value = p.title_below === null;
   editBelow.value = p.title_below ?? '';
+  void open(p.id);
 }
 
 async function saveEdit(p: Poster) {
   if (savingEdit.value) return;
   savingEdit.value = true;
+  const closeForm = closer();
   try {
     await store.patch(p.id, {
       // Checked means the settings default (null); unchecked and empty is a
@@ -109,9 +111,10 @@ async function saveEdit(p: Poster) {
       title_above: editAboveDefault.value ? null : editAbove.value.trim(),
       title_below: editBelowDefault.value ? null : editBelow.value.trim(),
     });
-    // The save can land late: by then another poster's form may be open, and
-    // only this poster's form closes with its answer.
-    if (editingId.value === p.id) editingId.value = null;
+    // The save can land late: by then another form may be open, on this
+    // poster or another, and only the form that was saved closes with its
+    // answer.
+    closeForm();
     toasts.show('success', 'Poster updated.');
   } catch (e) {
     toasts.failure(e);
@@ -439,10 +442,11 @@ async function onDragEnd(event: DragEvent) {
         </ThumbImage>
         <form
           v-if="editingId === p.id"
+          :id="formId"
           class="poster-edit"
           data-test="edit-form"
           @submit.prevent="saveEdit(p)"
-          @keydown.esc="editingId = null"
+          @keydown.esc="close()"
         >
           <UiField
             v-model="editAbove"
@@ -474,7 +478,7 @@ async function onDragEnd(event: DragEvent) {
             Default text follows Settings. Unticked and empty shows no text.
           </p>
           <div class="edit-actions">
-            <UiButton @click="editingId = null">
+            <UiButton @click="close()">
               Cancel
             </UiButton>
             <UiButton
@@ -521,6 +525,7 @@ async function onDragEnd(event: DragEvent) {
             />
             <div class="poster-buttons">
               <UiButton
+                :id="buttonId(p.id)"
                 :aria-label="`Edit ${posterLabel(p)}`"
                 data-test="edit"
                 @click="openEdit(p)"

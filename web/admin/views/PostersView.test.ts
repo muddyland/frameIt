@@ -39,6 +39,33 @@ async function open(over: Record<string, Handler> = {}, posters: Poster[] = POST
 
 const texts = (selector: string) => wrapper.findAll(selector).map((e) => e.text());
 
+const card = (i: number) => wrapper.findAll('[data-test="poster-card"]')[i];
+const input = (selector: string) => wrapper.get(selector).element as HTMLInputElement;
+
+async function openEdit(i: number) {
+  await card(i).get('[data-test="edit"]').trigger('click');
+  await flushPromises();
+}
+
+/** Escape as the browser sends it: to whatever has the focus, `<body>` included. */
+async function pressEscape() {
+  document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await flushPromises();
+}
+
+/** A `PATCH /posters/1` that answers only when told to. */
+function heldPatch() {
+  let release!: (r: Response) => void;
+  const gate = new Promise<Response>((resolve) => (release = resolve));
+  return {
+    handlers: { 'PATCH /posters/1': () => gate },
+    async answer(title_above: string) {
+      release(json({ ...POSTERS[0], title_above }));
+      await flushPromises();
+    },
+  };
+}
+
 beforeEach(() => {
   resetClient();
 });
@@ -317,6 +344,62 @@ describe('posters page', () => {
       '(blank)',
       '↩ default',
     ]);
+  });
+
+  it.each([
+    // The third poster follows the default, so its "Text above" is disabled
+    // and the first input that can be used is the switch that enables it.
+    ['the text', 0, '[data-test="edit-above"]'],
+    ['the default switch when the text is disabled', 2, '[data-test="edit-above-default"] input'],
+  ])('focuses %s when the form opens, and Escape closes it again', async (_, i, expected) => {
+    const calls = await open();
+    await openEdit(i);
+    expect(document.activeElement).toBe(input(expected));
+    await pressEscape();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    expect(document.activeElement).toBe(card(i).get('[data-test="edit"]').element);
+  });
+
+  it('gives the focus back to the Edit button after Cancel and after a save', async () => {
+    await open({ 'PATCH /posters/2': () => json(POSTERS[1]) });
+    const cancel = () => wrapper.findAll('[data-test="edit-form"] button').find((b) => b.text() === 'Cancel');
+    await openEdit(1);
+    await cancel()?.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(card(1).get('[data-test="edit"]').element);
+
+    await openEdit(1);
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(card(1).get('[data-test="edit"]').element);
+  });
+
+  it('keeps a form that was reopened on the same poster when the first save lands late', async () => {
+    const patch = heldPatch();
+    await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-above"]').setValue('First');
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await pressEscape();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-above"]').setValue('Second');
+    await patch.answer('First');
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(true);
+    expect(input('[data-test="edit-above"]').value).toBe('Second');
+  });
+
+  it('sends one PATCH when the form is submitted twice', async () => {
+    const patch = heldPatch();
+    const calls = await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    await patch.answer('Dune');
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1);
   });
 
   it('keeps the second form open when the first save lands late', async () => {

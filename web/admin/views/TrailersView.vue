@@ -9,6 +9,7 @@ import UiEmpty from '../components/ui/UiEmpty.vue';
 import UiField from '../components/ui/UiField.vue';
 import UiToggle from '../components/ui/UiToggle.vue';
 import type { Trailer, TrailerCacheStatus } from '../api/types';
+import { useInlineEdit } from '../inlineEdit';
 import { useConfirmStore } from '../stores/confirm';
 import { useToastStore } from '../stores/toasts';
 import { useTrailersStore } from '../stores/trailers';
@@ -84,15 +85,15 @@ async function setActive(t: Trailer, active: boolean) {
 // save keeps the form and its text: the title is the point of the edit,
 // and losing it to a retry would mean typing the correction all over.
 
-const editingId = ref<number | null>(null);
+const { editingId, formId, buttonId, open, close, closer } = useInlineEdit();
 const editTitle = ref('');
 const editTitleError = ref('');
 const savingEdit = ref(false);
 
 function openEdit(t: Trailer) {
-  editingId.value = t.id;
   editTitle.value = t.title;
   editTitleError.value = '';
+  void open(t.id);
 }
 
 async function saveEdit(t: Trailer) {
@@ -105,11 +106,12 @@ async function saveEdit(t: Trailer) {
     return;
   }
   savingEdit.value = true;
+  const closeForm = closer();
   try {
     await store.patch(t.id, { title: name });
-    // The save can land late: by then another row's form may be open, and
-    // only this row's form closes with its answer.
-    if (editingId.value === t.id) editingId.value = null;
+    // The save can land late: by then another form may be open, on this row
+    // or another, and only the form that was saved closes with its answer.
+    closeForm();
     toasts.show('success', 'Title updated.');
   } catch (e) {
     toasts.failure(e);
@@ -333,10 +335,11 @@ async function removeTrailer(t: Trailer) {
         <div class="what">
           <form
             v-if="editingId === t.id"
+            :id="formId"
             class="edit-form"
             data-test="edit-form"
             @submit.prevent="saveEdit(t)"
-            @keydown.esc="editingId = null"
+            @keydown.esc="close()"
           >
             <UiField
               v-model="editTitle"
@@ -346,7 +349,7 @@ async function removeTrailer(t: Trailer) {
               data-test="edit-title"
             />
             <div class="edit-actions">
-              <UiButton @click="editingId = null">
+              <UiButton @click="close()">
                 Cancel
               </UiButton>
               <UiButton
@@ -410,6 +413,7 @@ async function removeTrailer(t: Trailer) {
           />
           <UiButton
             v-if="editingId !== t.id"
+            :id="buttonId(t.id)"
             :aria-label="`Edit ${t.title}`"
             data-test="edit"
             @click="openEdit(t)"
