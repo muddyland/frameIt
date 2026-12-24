@@ -57,7 +57,7 @@ wait_for() { # <what> <seconds> <command...>
 check() { # <phase> <frame>
     docker exec -i -e E2E_PHASE="$1" -e FRAME_ID="$2" -e E2E_API="$API" \
         -e EXPECT_VERSION="$EXPECT" -e NEW_VERSION="$NEW" \
-        "$SERVER" python - <"$HERE/e2e_checks.py"
+        "$SERVER" python3 - <"$HERE/e2e_checks.py"
 }
 
 frame_of() { # <container>
@@ -85,8 +85,8 @@ docker network create "$NET" >/dev/null
 docker run -d --name "$SERVER" --network "$NET" --network-alias frameit-e2e \
     -v "$DATA:/frameit/config" -e FRAMEIT_DISABLE_WORKERS=true "$IMAGE" >/dev/null
 wait_for "the server" 90 docker exec "$SERVER" /app/frameit-server healthcheck
-EXPECT=$(docker exec "$SERVER" cat /app/agent-bin/VERSION | tr -d '[:space:]')
-SETUP=$(docker exec -i "$SERVER" python - <"$HERE/e2e_setup.py")
+EXPECT=$(docker exec "$SERVER" python3 -c 'print(open("/app/agent-bin/VERSION").read().strip())')
+SETUP=$(docker exec -i "$SERVER" python3 - <"$HERE/e2e_setup.py")
 # An enrollment token works once, so the seed makes one per fake Pi.
 mapfile -t ENROLLS < <(grep -oE '[0-9a-f]{64}' <<<"$SETUP")
 API=$(grep -oE '"api_token": *"[^"]*"' <<<"$SETUP" | cut -d'"' -f4)
