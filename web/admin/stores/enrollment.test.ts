@@ -68,6 +68,31 @@ describe('enrollment store', () => {
     await expect(store.revoke(7)).rejects.toThrow('already used');
   });
 
+  it('lists a new token once when a load lands while its create is still in flight', async () => {
+    // #49: the server can already have the row when the list answer arrives;
+    // create must not prepend it a second time.
+    const row = {
+      id: 8,
+      created_at: TOKEN.created_at,
+      expires_at: TOKEN.expires_at,
+      used_at: TOKEN.used_at,
+      frame_id: TOKEN.frame_id,
+    };
+    const waiting: (() => void)[] = [];
+    serve({
+      'GET /enrollment-tokens': () => json([row]),
+      'POST /enrollment-tokens': () =>
+        new Promise((r) => waiting.push(() => r(json(CREATED, 201)))),
+    });
+    const store = useEnrollmentStore();
+    const creating = store.create(null);
+    await store.load();
+    expect(store.tokens?.map((t) => t.id)).toEqual([8]);
+    waiting.shift()?.();
+    await creating;
+    expect(store.tokens?.map((t) => t.id)).toEqual([8]);
+  });
+
   it('does not let a load from before a revoke bring the token back', async () => {
     let list = [TOKEN];
     const waiting: (() => void)[] = [];
