@@ -63,7 +63,20 @@ function heldPatch() {
       release(json({ ...POSTERS[0], title_above }));
       await flushPromises();
     },
+    async fail() {
+      release(json({ detail: 'boom' }, 500));
+      await flushPromises();
+    },
   };
+}
+
+/**
+ * Loses the focus to `<body>`, as a browser does when the busy Save button is
+ * disabled. happy-dom leaves it where it was.
+ */
+function dropFocus() {
+  (document.activeElement as HTMLElement).blur();
+  expect(document.activeElement).toBe(document.body);
 }
 
 beforeEach(() => {
@@ -375,6 +388,42 @@ describe('posters page', () => {
     await flushPromises();
     expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
     expect(document.activeElement).toBe(card(1).get('[data-test="edit"]').element);
+  });
+
+  it('puts the focus back in the form when a save fails', async () => {
+    const patch = heldPatch();
+    await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    dropFocus();
+    await patch.fail();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(input('[data-test="edit-above"]'));
+    await pressEscape();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+  });
+
+  it('focuses the Edit button after a save that dropped the focus', async () => {
+    const patch = heldPatch();
+    await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    dropFocus();
+    await patch.answer('Dune');
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(card(0).get('[data-test="edit"]').element);
+  });
+
+  it('leaves the focus alone when a save fails while the user is elsewhere', async () => {
+    const patch = heldPatch();
+    await open(patch.handlers);
+    await openEdit(0);
+    await wrapper.get('[data-test="edit-form"]').trigger('submit');
+    const filter = wrapper.get('[data-test="filter"]').element as HTMLInputElement;
+    filter.focus();
+    await patch.fail();
+    expect(wrapper.find('[data-test="edit-form"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(filter);
   });
 
   it('keeps a form that was reopened on the same poster when the first save lands late', async () => {
