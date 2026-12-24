@@ -7,7 +7,7 @@ defineProps<{ title: string; text?: string }>();
   <main class="auth">
     <section class="box">
       <img
-        src="../assets/icon.svg"
+        src="@shared/icon.svg"
         alt=""
         width="80"
         height="64"

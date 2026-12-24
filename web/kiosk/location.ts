@@ -14,3 +14,21 @@ export function parseKioskLocation(loc: Pick<Location, 'search' | 'hash'>): Kios
   const token = new URLSearchParams(loc.hash.replace(/^#/, '')).get('t');
   return { frameId: id, token: token || null };
 }
+
+/** Reads the page's address and takes the token out of it. */
+export function takeKioskLocation(): KioskLocation {
+  const { pathname, search, hash } = window.location;
+  const taken = parseKioskLocation({ search, hash });
+  if (hash) window.history.replaceState(null, '', pathname + search);
+  return taken;
+}
+
+/**
+ * Loads the page again. The token is only in memory by now, so it goes back
+ * into the fragment first; without it the new page would be refused.
+ */
+export function reloadKiosk(token: string | null) {
+  const { pathname, search } = window.location;
+  if (token) window.history.replaceState(null, '', `${pathname}${search}#t=${encodeURIComponent(token)}`);
+  window.location.reload();
+}

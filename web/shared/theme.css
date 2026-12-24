@@ -1,4 +1,4 @@
-/* Dark theme shared by both apps. The admin UI's own rules are in admin/admin.css; #10 grows the kiosk's. */
+/* Dark theme shared by both apps. Their own rules are in admin/admin.css and kiosk/kiosk.css. */
 :root {
   color-scheme: dark;
   --bg: #101214;
