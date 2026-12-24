@@ -1,8 +1,8 @@
 import type { Frame } from './api/types';
 
 /**
- * An open kiosk refreshes `last_seen` about every 10 s, so a minute of silence
- * is several missed beats (the legacy threshold, too).
+ * `last_seen` moves only when the kiosk sends a request, and it reads its
+ * config every 30 s. So this is two missed reads (the legacy threshold, too).
  */
 export const FRAME_OFFLINE_AFTER_MS = 60_000;
 

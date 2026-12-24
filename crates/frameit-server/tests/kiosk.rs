@@ -1,8 +1,8 @@
 //! `/api/kiosk/{id}/{config,next,events}`. The choice itself is covered in
 //! `src/selection.rs`; here it runs against a database.
 //!
-//! Ported: test_frames.py::TestFrameNext and ::TestSignalHeartbeat (the open
-//! event stream took over from the signal poll), and from test_stability.py
+//! Ported: test_frames.py::TestFrameNext and ::TestSignalHeartbeat (reading
+//! `/config` took over from the signal poll), and from test_stability.py
 //! TestDuplicateAdvance, test_next_requeues_an_eligible_error and
 //! test_next_no_longer_prunes_inline.
 
@@ -14,7 +14,7 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use common::{TestServer, WAIT};
+use common::TestServer;
 use frameit_server::events::{Event, KioskCommand};
 use frameit_server::time::now;
 use serde_json::{Value, json};
@@ -26,18 +26,6 @@ async fn last_seen(s: &TestServer) -> Option<i64> {
         .fetch_one(&s.state.db.read)
         .await
         .unwrap()
-}
-
-/// Waits until `last_seen` is recent: the stream writes it in the background.
-async fn seen_recently(s: &TestServer) -> bool {
-    let limit = std::time::Instant::now() + WAIT;
-    while std::time::Instant::now() < limit {
-        if last_seen(s).await.is_some_and(|t| now() - t < 60) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    false
 }
 
 // ── Who gets in ─────────────────────────────────────────────────────────────
@@ -390,19 +378,30 @@ async fn a_lagging_stream_recovers() {
     assert_eq!(stream.event().await["command"], "next");
 }
 
-/// The clock is moved, not waited for.
+/// The server can't tell an idle kiosk from one that lost its power: the socket
+/// looks open for about 15 minutes. So the stream itself must not count, only
+/// what the kiosk sends. The clock is moved, not waited for.
 #[tokio::test]
-async fn an_idle_stream_stays_open_and_keeps_the_frame_online() {
+async fn an_idle_stream_stays_open_but_only_requests_keep_the_frame_online() {
     let s = TestServer::new().await;
     let id = s.add_frame("a").await;
     let mut stream = s.events(id).await;
     assert!(last_seen(&s).await.is_some(), "connecting counts");
     s.sql("UPDATE frame SET last_seen = 1").await;
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(15)).await;
-    tokio::time::resume();
-    assert_eq!(stream.chunk().await.as_deref(), Some(":\n\n"));
-    assert!(seen_recently(&s).await);
+    for _ in 0..4 {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(15)).await;
+        tokio::time::resume();
+        assert_eq!(stream.chunk().await.as_deref(), Some(":\n\n"));
+        // A write that the stream left to a background task gets its turn here:
+        // there is one write connection, and this waits in line behind it.
+        tokio::task::yield_now().await;
+        s.sql("UPDATE frame SET name = name").await;
+    }
+    assert_eq!(last_seen(&s).await, Some(1), "an open stream doesn't count");
+    s.kiosk(id, "config").await;
+    let seen = last_seen(&s).await.unwrap();
+    assert!((now() - seen).abs() < 5, "a request counts: {seen}");
 }
 
 #[tokio::test]
