@@ -1,4 +1,4 @@
-//! `frameit-server [serve]`, `frameit-server version`, `frameit-server healthcheck`.
+//! `frameit-server [serve]`, `version`, `healthcheck`, `import-legacy --dry-run`.
 #![forbid(unsafe_code)]
 
 use std::net::SocketAddr;
@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use frameit_server::workers::Workers;
-use frameit_server::{app_state, config, healthcheck, hub, router, version};
+use frameit_server::{app_state, config, healthcheck, hub, legacy_import, router, time, version};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
@@ -34,9 +34,33 @@ fn main() -> ExitCode {
                 }
             }
         }
+        ["import-legacy", "--dry-run"] => import_dry_run(),
         _ => {
-            eprintln!("usage: frameit-server [serve | version | healthcheck]");
+            eprintln!(
+                "usage: frameit-server [serve | version | healthcheck | import-legacy --dry-run]"
+            );
             ExitCode::from(2)
+        }
+    }
+}
+
+/// The import itself has no command: `serve` does it on its first start.
+fn import_dry_run() -> ExitCode {
+    let text = tokio::runtime::Runtime::new()
+        .map_err(|e| format!("cannot start the runtime: {e}"))
+        .and_then(|runtime| {
+            runtime
+                .block_on(legacy_import::dry_run(&config::data_dir(), time::now()))
+                .map_err(|e| e.to_string())
+        });
+    match text {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -63,6 +87,22 @@ fn serve() -> ExitCode {
         }
     };
     runtime.block_on(async move {
+        // Before anything creates a v2 database.
+        match legacy_import::run(&config.data_dir, time::now()).await {
+            Ok(None) => {}
+            Ok(Some(report)) => {
+                for (what, n) in &report.counts {
+                    tracing::info!("[import] from FrameIT v1: {n} {what}");
+                }
+                for w in &report.warnings {
+                    tracing::warn!("[import] {w}");
+                }
+            }
+            Err(e) => {
+                tracing::error!("cannot import the FrameIT v1 database, which is unchanged: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
         let state = match app_state(config).await {
             Ok(s) => s,
             Err(e) => {

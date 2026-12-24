@@ -20,6 +20,7 @@ pub mod healthcheck;
 pub mod hub;
 mod input;
 pub mod kiosk;
+pub mod legacy_import;
 pub mod maintenance;
 pub mod media;
 pub mod net;
