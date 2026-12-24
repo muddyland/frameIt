@@ -1084,6 +1084,50 @@ async fn display_results_are_published() {
     }
 }
 
+// Events aren't replayed, so this is how a kiosk that was away learns it.
+#[tokio::test]
+async fn the_kiosk_config_says_whether_the_display_is_on() {
+    let (rig, mut agent) = Rig::new().await;
+    let id = rig.cred.frame_id;
+    let display_on = async || {
+        let r = rig.api().get(&format!("/api/kiosk/{id}/config")).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        r.json()["display_on"].clone()
+    };
+    let answer = async |agent: &mut Agent, method: &str, params: Value, on: bool| {
+        let call = rig.relay(method, Some(params));
+        let req = agent.recv().await;
+        agent.respond(&req["id"], json!({"on": on})).await;
+        assert_eq!(call.await.unwrap().status, StatusCode::OK);
+    };
+    assert_eq!(display_on().await, true, "unknown");
+    answer(&mut agent, "display.set", json!({"on": false}), false).await;
+    assert_eq!(display_on().await, false);
+    answer(&mut agent, "display.set", json!({"on": true}), true).await;
+    assert_eq!(display_on().await, true);
+    answer(&mut agent, "display.status", json!({}), false).await;
+    assert_eq!(display_on().await, false);
+
+    // A failed command says nothing about the display.
+    let call = rig.relay("display.set", Some(json!({"on": true})));
+    let req = agent.recv().await;
+    agent.fail(&req["id"], "failed", "no X server").await;
+    assert_eq!(call.await.unwrap().status, StatusCode::BAD_GATEWAY);
+    assert_eq!(display_on().await, false);
+
+    // What the old connection said doesn't carry over to the next one.
+    let mut agent = Agent::connect(rig.addr, &rig.cred).await;
+    assert_eq!(display_on().await, true, "a new connection");
+    answer(&mut agent, "display.set", json!({"on": false}), false).await;
+    assert_eq!(display_on().await, false);
+    drop(agent);
+    eventually("the agent is disconnected", async || {
+        !rig.s.state.hub.is_connected(id)
+    })
+    .await;
+    assert_eq!(display_on().await, true, "disconnected");
+}
+
 // ── Releases ────────────────────────────────────────────────────────────────
 
 fn write_builds(dir: &std::path::Path, archs: &[&str]) {

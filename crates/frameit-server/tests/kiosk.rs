@@ -108,7 +108,8 @@ async fn config() {
     let r = s.kiosk(id, "config").await;
     assert_eq!(
         r.json(),
-        json!({"frame_id": id, "name": "Lounge", "rotation": 90, "interval_seconds": 60})
+        json!({"frame_id": id, "name": "Lounge", "rotation": 90, "interval_seconds": 60,
+            "display_on": true})
     );
     assert!(last_seen(&s).await.is_some());
 }

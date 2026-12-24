@@ -158,6 +158,10 @@ struct Conn {
     id: u64,
     arch: Arch,
     commands: mpsc::UnboundedSender<Command>,
+    /// What the agent last said about its display. Kept here so that it is
+    /// forgotten with the connection: nobody knows what happens to the display
+    /// while the agent is away.
+    display_on: Option<bool>,
 }
 
 /// What a connection's task can be asked to do. The channel is unbounded
@@ -225,6 +229,13 @@ impl AgentHub {
         self.conns().get(&frame_id).map(|c| c.arch)
     }
 
+    /// Whether the frame's display is on, from the last `display.*` result on
+    /// the current connection. `None` when no agent is connected or it hasn't
+    /// said.
+    pub fn display_on(&self, frame_id: i64) -> Option<bool> {
+        self.conns().get(&frame_id)?.display_on
+    }
+
     /// Closes the frame's connection because its credential is no longer
     /// valid. Call it after the change to the frame row is committed.
     pub fn disconnect(&self, frame_id: i64) {
@@ -255,11 +266,21 @@ impl AgentHub {
         if matches!(method, Method::DisplaySet | Method::DisplayStatus)
             && let Ok(d) = serde_json::from_value::<DisplayResult>(result.clone())
         {
-            self.0
-                .events
-                .publish(Some(frame_id), Event::Display { on: d.on });
+            self.display_reported(frame_id, pending.conn_id, d.on);
         }
         Ok(result)
+    }
+
+    /// Keeps the display's state for `/config` and tells the kiosk. Both under
+    /// one lock: of two results at the same moment, the one that is kept is also
+    /// the last event, and a kiosk that has the event finds it in `/config`.
+    fn display_reported(&self, frame_id: i64, conn_id: u64, on: bool) {
+        let mut conns = self.conns();
+        // An answer that outlived its connection says nothing about the next.
+        if let Some(c) = conns.get_mut(&frame_id).filter(|c| c.id == conn_id) {
+            c.display_on = Some(on);
+        }
+        self.0.events.publish(Some(frame_id), Event::Display { on });
     }
 
     /// Starts a streaming `call` on the frame's agent. Dropping the stream
@@ -283,10 +304,10 @@ impl AgentHub {
         let request = Request::new(call);
         let id = request.id;
         let (tx, done) = oneshot::channel();
-        let commands = self
+        let (conn_id, commands) = self
             .conns()
             .get(&frame_id)
-            .map(|c| c.commands.clone())
+            .map(|c| (c.id, c.commands.clone()))
             .ok_or(HubError::Offline)?;
         let reply = Reply { lines, done: tx };
         commands
@@ -294,6 +315,7 @@ impl AgentHub {
             .map_err(|_| HubError::Offline)?;
         Ok(Pending {
             id,
+            conn_id,
             commands,
             done,
             deadline: Instant::now() + (self.0.opts.method_timeout)(call.method()),
@@ -315,7 +337,13 @@ impl AgentHub {
         commands: mpsc::UnboundedSender<Command>,
     ) -> Registration {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
-        let old = self.conns().insert(frame_id, Conn { id, arch, commands });
+        let conn = Conn {
+            id,
+            arch,
+            commands,
+            display_on: None,
+        };
+        let old = self.conns().insert(frame_id, conn);
         if let Some(old) = old {
             tracing::info!("[agent] frame {frame_id}: a new connection replaces the old one");
             let _ = old.commands.send(Command::Close(
@@ -519,6 +547,8 @@ impl Drop for Registration {
 /// connection to forget the request and, for a stream, to cancel it.
 struct Pending {
     id: Uuid,
+    /// The connection it was sent on.
+    conn_id: u64,
     commands: mpsc::UnboundedSender<Command>,
     done: oneshot::Receiver<Finished>,
     deadline: Instant,
@@ -776,6 +806,24 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), skipped_note(3));
         assert_eq!(rx.try_recv().unwrap(), "6\n");
         assert_eq!(sink.skipped, 0);
+    }
+
+    #[test]
+    fn a_late_answer_does_not_set_the_next_connections_display() {
+        let hub = AgentHub::new(HubOptions::default(), EventBus::default());
+        let connect = || hub.register(1, Arch::Arm, mpsc::unbounded_channel().0);
+        let old = connect();
+        hub.display_reported(1, old.id, false);
+        assert_eq!(hub.display_on(1), Some(false));
+        let new = connect();
+        assert_eq!(hub.display_on(1), None);
+        hub.display_reported(1, old.id, false);
+        assert_eq!(hub.display_on(1), None, "an answer from the old connection");
+        hub.display_reported(1, new.id, false);
+        drop(old);
+        assert_eq!(hub.display_on(1), Some(false), "the old one's cleanup");
+        drop(new);
+        assert_eq!(hub.display_on(1), None);
     }
 
     #[test]

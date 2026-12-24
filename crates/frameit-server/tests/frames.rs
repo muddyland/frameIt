@@ -257,8 +257,8 @@ async fn a_bad_patch_changes_nothing() {
     }
 }
 
-/// `config` is for what `/config` returns; anything else would make a kiosk
-/// fetch it for nothing.
+/// `config` is for what changes the picture; anything else, the name included,
+/// would make a kiosk fetch `/config` for nothing.
 #[tokio::test]
 async fn a_kiosk_hears_about_a_new_rotation_or_interval() {
     let s = TestServer::new().await;
