@@ -23,11 +23,13 @@ BASE=http://frameit-e2e:5000
 EXPECT=""
 NEW=""
 API=""
+NEWDIR=""
 
 section() { printf '\n── %s ──\n' "$*"; }
 ok() { echo "  ok: $*"; }
 
 cleanup() {
+    [[ -z "$NEWDIR" ]] || rm -rf "$NEWDIR"
     docker rm -fv "$SERVER" "$PI" "$PI_CONF" "$PI_WIFI" e2e-rebuild e2e-browser >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     docker volume rm "$DATA" e2e-cargo-home >/dev/null 2>&1 || true
