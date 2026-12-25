@@ -70,6 +70,12 @@ build:image:v2:
           - Dockerfile.v2
           - Dockerfile.v2.dockerignore
           - ci/cross_libs.py
+          - ci/e2e.yml
+          - ci/e2e_checks.py
+          - ci/e2e_kiosk.mjs
+          - ci/e2e_pi.sh
+          - ci/e2e_setup.py
+          - ci/e2e_test.sh
           - ci/image-v2.yml
           - ci/kiosk-browser.Dockerfile
           - ci/kiosk_seed.py

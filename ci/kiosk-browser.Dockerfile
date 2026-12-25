@@ -8,6 +8,10 @@ RUN apt-get update \
 WORKDIR /smoke
 RUN if [ -z "${NPM_CONFIG_REGISTRY:-}" ]; then unset NPM_CONFIG_REGISTRY; fi; \
     npm install --no-audit --no-fund playwright-core@1.66.1
-COPY kiosk_smoke.mjs ./
+# The test script to run: ci/kiosk_smoke.mjs for the image smoke test,
+# ci/e2e_kiosk.mjs for the end-to-end test (ci/e2e.yml). Copied to a fixed
+# name, because an ARG does not survive into the running container.
+ARG SMOKE=kiosk_smoke.mjs
+COPY ${SMOKE} run.mjs
 USER node
-CMD ["node", "kiosk_smoke.mjs"]
+CMD ["node", "run.mjs"]
