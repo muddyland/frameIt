@@ -52,7 +52,7 @@ e2e:v2:
     - job: build:image:v2
   variables:
     IMAGE: $CI_REGISTRY_IMAGE:v2-$CI_COMMIT_REF_SLUG
-  # The job measures around 8 minutes; the cap only catches a hang.
+  # The job measures around 5 minutes; the cap only catches a hang.
   timeout: 15m
   script:
     # The docker image is Alpine and ships no bash; ci/e2e_test.sh is bash
