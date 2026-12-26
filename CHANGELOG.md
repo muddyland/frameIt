@@ -14,6 +14,7 @@ any more: going back needs that copy.
 ### Fixed
 
 - Two servers started together on an empty `config` directory use the same `secret.key`. Each could make its own, and admin sessions and frame tokens from the one that was overwritten stopped working at the next restart
+- The Pi installer no longer takes a Pi offline that uses dhcpcd (Raspberry Pi OS before Bookworm) and is only on Wi-Fi. It stops before it changes anything, and says what to do
 
 ## 2.0.0 — Rust server, Vue web app, Rust agent
 

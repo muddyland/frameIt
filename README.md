@@ -221,7 +221,9 @@ The installer will:
 - Enroll the frame with the server
 - Start the `frameit-agent` and `frameit-ui` services
 
-No reboot is needed: the installer enables and restarts both services itself, and the kiosk comes up with `frameit-ui`. (On a Pi that still uses dhcpcd, the installer switches it to NetworkManager, which can interrupt the network for a moment.)
+No reboot is needed: the installer enables and restarts both services itself, and the kiosk comes up with `frameit-ui`.
+
+On a Pi that still uses dhcpcd (Raspberry Pi OS before Bookworm), the installer switches to NetworkManager, which doesn't take over the old Wi-Fi settings. If such a Pi is only on Wi-Fi, the installer stops before it changes anything and says what to do: use a network cable for the install and set up Wi-Fi afterwards, or install Bookworm or newer first.
 
 The files it writes, the sudo rules and how to remove the agent again: [crates/frameit-agent/README.md](crates/frameit-agent/README.md).
 
