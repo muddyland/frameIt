@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Once;
+use std::time::Duration;
 
 use axum::http::{Method, StatusCode, header};
 use common::{ADMIN, Client, PASSWORD, Resp, TestServer};
@@ -573,8 +574,15 @@ async fn a_sign_in_that_is_under_way_ends_with_the_settings_it_started_with() {
     assert_refused(&b.come_back(&answer).await, "expired");
 }
 
-#[tokio::test]
-async fn a_client_id_changed_while_the_token_request_is_under_way_refuses() {
+/// Holds the token request, changes `settings_change` while it is under way,
+/// then releases it: `begin_session` must refuse, since the settings it
+/// started with no longer hold. The callback's own check already ran with
+/// the old settings, so only the re-check in `begin_session` can catch it.
+///
+/// Bounded: if the callback ever answers before it asks the token
+/// endpoint, `wait_for_token` would never return and the test would run
+/// until the job's time limit with no message.
+async fn settings_changed_while_the_token_request_is_under_way(settings_change: Value) {
     let rig = Rig::new(by_sub()).await;
     let mut b = rig.browser();
     let query = b.start("/").await;
@@ -583,17 +591,39 @@ async fn a_client_id_changed_while_the_token_request_is_under_way_refuses() {
     let callback = b.come_back(&answer);
     let change = async {
         rig.provider.wait_for_token().await;
-        // The user is still on the list; only the client ID changed, and
-        // the callback's own check already ran with the old settings.
-        rig.configure(json!({ "oidc_client_id": "another" })).await;
+        rig.configure(settings_change).await;
         rig.provider.release_token();
     };
-    let (r, ()) = tokio::join!(callback, change);
+    let (r, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(callback, change)
+    })
+    .await
+    .expect("the token endpoint was never asked");
     assert_refused(&r, "denied");
     assert_eq!(
         rig.server.count("SELECT COUNT(*) FROM oidc_session").await,
         0
     );
+}
+
+#[tokio::test]
+async fn a_client_id_changed_while_the_token_request_is_under_way_refuses() {
+    // The user is still on the list; only the client ID changed.
+    settings_changed_while_the_token_request_is_under_way(json!({
+        "oidc_client_id": "another"
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn an_issuer_changed_while_the_token_request_is_under_way_refuses() {
+    // A `sub` means nothing across issuers, so the issuer must be re-checked
+    // too. The secret goes again: a stored one doesn't follow the issuer.
+    settings_changed_while_the_token_request_is_under_way(json!({
+        "oidc_issuer": "https://other.example.com/realm",
+        "oidc_client_secret": CLIENT_SECRET
+    }))
+    .await;
 }
 
 #[tokio::test]
