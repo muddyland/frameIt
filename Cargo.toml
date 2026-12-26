@@ -1,11 +1,10 @@
-# FrameIT v2: one workspace for the server, the Pi agent and the protocol
-# crate they share. Built alongside the legacy Python app until cutover (#16).
+# One workspace for the server, the Pi agent and the protocol crate they share.
 [workspace]
 resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "2.0.0-dev"
+version = "2.0.0"
 edition = "2024"
 # Keep in step with rust-toolchain.toml and the RUST_IMAGE tag in CI.
 rust-version = "1.100"

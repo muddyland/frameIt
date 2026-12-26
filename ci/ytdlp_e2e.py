@@ -1,6 +1,6 @@
-"""Downloads one real trailer through the server, inside the v2 image.
+"""Downloads one real trailer through the server, inside the image.
 
-Run by the scheduled job server:yt-dlp in ci/image-v2.yml (`python -c`), with
+Run by the scheduled job server:yt-dlp in ci/image.yml (`python -c`), with
 the trailer's YouTube id in TRAILER_ID. It goes the way the admin UI goes: add
 the trailer, wait for the cache, play it.
 """

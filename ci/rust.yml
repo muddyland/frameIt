@@ -1,10 +1,10 @@
-# FrameIT v2: Rust workspace checks. Runs on main, and on branches whose diff
+# Rust workspace checks. Runs on main, and on branches whose diff
 # against main touches the workspace (that covers every MR that does).
 #
 # Nothing here names an internal host: crates come from crates.io unless the
 # CARGO_SPARSE_MIRROR group variable holds a sparse registry URL.
 
-.v2_rust_rules:
+.rust_rules:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_BRANCH
@@ -17,9 +17,9 @@
           - ci/rust.yml
         compare_to: refs/heads/main
 
-.v2_rust_base:
-  extends: .v2_rust_rules
-  # Keep in step with rust-toolchain.toml and Dockerfile.v2: each release
+.rust_base:
+  extends: .rust_rules
+  # Keep in step with rust-toolchain.toml and Dockerfile: each release
   # adds clippy lints, and a floating tag would turn the pipeline red on a day
   # nothing in the repository changed.
   image: rust:1.100.1-slim-trixie
@@ -50,7 +50,7 @@
       - target
 
 rust:fmt:
-  extends: .v2_rust_base
+  extends: .rust_base
   stage: lint
   cache: []
   script:
@@ -58,14 +58,14 @@ rust:fmt:
     - cargo fmt --all --check
 
 rust:clippy:
-  extends: .v2_rust_base
+  extends: .rust_base
   stage: lint
   script:
     - rustup component add clippy
     - cargo clippy --workspace --all-targets --locked -- -D warnings
 
 rust:test:
-  extends: .v2_rust_base
+  extends: .rust_base
   stage: test
   script:
     - cargo test --workspace --locked

@@ -5,7 +5,7 @@ use frameit_proto::Arch;
 /// `<crate version>+<git short sha>`. The sha is the last commit touching the
 /// agent or the protocol crate (CI passes it in as `FRAMEIT_AGENT_GIT_SHA`), not
 /// the repo HEAD, so a server-only deploy doesn't flag every agent as outdated.
-/// Dockerfile.v2 writes the same string to the `VERSION` file the server
+/// Dockerfile writes the same string to the `VERSION` file the server
 /// publishes, and the image smoke test checks the two agree.
 pub fn version() -> String {
     let sha = option_env!("FRAMEIT_AGENT_GIT_SHA")

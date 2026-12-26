@@ -1,5 +1,5 @@
 //! Importing a FrameIT v1 database. The database is the one v1 itself made with
-//! `fixtures/make_legacy_v1.py`.
+//! `tools/legacy/make_legacy_v1.py`.
 //!
 //! What the importer does to files and locks is tested on the real binary: it is
 //! about what other processes see, and a process doesn't conflict with its own

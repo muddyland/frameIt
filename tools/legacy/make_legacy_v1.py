@@ -9,11 +9,13 @@ import looks at the age of the frame log.
 
 Every credential in the dump is made up here and is worth nothing.
 
-Run it from a checkout that still has v1's main.py and models.py, with the
-versions v1 ships:
+v1's code is no longer in the tree. The last commit that has it is f444a2f, and
+the committed dump was made with that code. Nothing in CI runs this. To make the
+dump again, with the versions v1 shipped:
 
-    pip install -r requirements.lock
-    python crates/frameit-server/tests/fixtures/make_legacy_v1.py
+    git worktree add --detach ../frameit-v1 f444a2f
+    pip install -r ../frameit-v1/requirements.lock
+    python tools/legacy/make_legacy_v1.py ../frameit-v1 [output file]
 """
 import io
 import os
@@ -24,9 +26,13 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[3]
-OUT = HERE / 'legacy_v1.sql'
+REPO = Path(__file__).resolve().parents[2]
+
+if len(sys.argv) not in (2, 3) or not (Path(sys.argv[1]) / 'main.py').is_file():
+    sys.exit('usage: make_legacy_v1.py <checkout that has v1, e.g. f444a2f> [output file]')
+V1 = Path(sys.argv[1]).resolve()
+OUT = (Path(sys.argv[2]).resolve() if len(sys.argv) == 3
+       else REPO / 'crates/frameit-server/tests/fixtures/legacy_v1.sql')
 
 # v1 reads these at import, and makes ./static/dist in the working directory.
 WORK = Path(tempfile.mkdtemp(prefix='frameit_v1_'))
@@ -35,7 +41,7 @@ for name in ('DATA_DIR', 'IMAGES_DIR', 'VIDEOS_DIR'):
     os.environ[name] = str(WORK / name.lower())
 os.environ['FRAMEIT_DISABLE_WORKERS'] = '1'
 os.environ.pop('SECRET_KEY', None)
-sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(V1))
 
 import main  # noqa: E402  pylint: disable=wrong-import-position
 from models import (  # noqa: E402  pylint: disable=wrong-import-position
@@ -189,7 +195,7 @@ def run():
         for table in tables:
             print(f'{table}: {conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]}')
     OUT.write_text(f'-- Made by {Path(__file__).name}. Do not edit.\n{dump}\n', encoding='utf-8')
-    print(f'wrote {OUT.relative_to(REPO)} ({OUT.stat().st_size} bytes)')
+    print(f'wrote {OUT} ({OUT.stat().st_size} bytes)')
 
 
 if __name__ == '__main__':

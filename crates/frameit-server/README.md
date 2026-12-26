@@ -1,6 +1,6 @@
 # frameit-server
 
-The FrameIT v2 server: the HTTP API, the admin and kiosk web apps (embedded in
+The FrameIT server: the HTTP API, the admin and kiosk web apps (embedded in
 the binary), and the agent hub. One static binary, one SQLite file.
 
 ```
@@ -51,7 +51,7 @@ database is open (see `src/startup_lock.rs`).
 
 Queries are plain `sqlx::query`/`query_as` with `FromRow`, not the `query!`
 macros: those need a live database or a committed `.sqlx/` cache at compile
-time, which the cross build in `Dockerfile.v2` doesn't have.
+time, which the cross build in `Dockerfile` doesn't have.
 
 ### Importing v1's database
 
@@ -59,11 +59,12 @@ Without a `frameit-v2.db`, but with v1's `frameit.db` in `DATA_DIR`, the server
 imports the latter when it starts. v1's file is only read. The import leaves a
 copy, `frameit.db.v1-backup-<time>`, and `IMPORTED_FROM_V1` with the counts. If it
 fails, or v1 still has the file open, the server exits with code 1 and nothing has
-changed. `UPGRADING-v2.md` has the steps for an administrator, and
-`src/legacy_import.rs` the reasons.
+changed. [Upgrading from v1](../../README.md#upgrading-from-v1) has the steps for
+an administrator, and `src/legacy_import.rs` the reasons.
 
-`tests/fixtures/legacy_v1.sql` is a database made by v1 itself, with
-`make_legacy_v1.py` next to it.
+`tests/fixtures/legacy_v1.sql` is a database made by v1 itself. The script that
+made it is `tools/legacy/make_legacy_v1.py`, which needs a checkout that still has
+v1.
 
 ## Admin authentication
 

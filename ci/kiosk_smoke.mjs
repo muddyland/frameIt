@@ -1,6 +1,6 @@
 /**
- * The kiosk page in a real Chromium, against the v2 image. Run by
- * ci/image-v2.yml in a container that shares the server's network, after
+ * The kiosk page in a real Chromium, against the image. Run by
+ * ci/image.yml in a container that shares the server's network, after
  * ci/kiosk_seed.py, whose output is in $SEED. With $SHOTS, it leaves
  * screenshots in that directory.
  */

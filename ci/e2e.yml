@@ -1,17 +1,17 @@
-# FrameIT v2: the end-to-end test (#15). The pushed v2 image, the real
+# The end-to-end test (#15). The pushed image, the real
 # installer and the real agent on a fake Pi (debian:trixie with stubbed
 # apt-get, systemctl, xset, nmcli and reboot), the kiosk page in Chromium,
 # and an agent.update to a rebuilt binary. Runs on main, and on branches
-# whose diff against main touches the v2 stack or this test.
+# whose diff against main touches the stack or this test.
 #
-# The image comes from build:image:v2 (needs below), so this job never
-# rebuilds it. Keep the path list below identical to build:image:v2's: a
-# pipeline whose `needs` job is excluded by rules is invalid, so e2e:v2 may
+# The image comes from build:image (needs below), so this job never
+# rebuilds it. Keep the path list below identical to build:image's: a
+# pipeline whose `needs` job is excluded by rules is invalid, so e2e may
 # only run where that job runs too. Everything runs in Docker on the job's
 # dind daemon; the after_script removes the containers, the network and the
 # volumes.
 
-.v2_e2e_rules:
+.e2e_rules:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_BRANCH
@@ -22,8 +22,9 @@
           - Cargo.toml
           - Cargo.lock
           - rust-toolchain.toml
-          - Dockerfile.v2
-          - Dockerfile.v2.dockerignore
+          - .gitlab-ci.yml
+          - Dockerfile
+          - .dockerignore
           - ci/cross_libs.py
           - ci/e2e.yml
           - ci/e2e_checks.py
@@ -31,27 +32,27 @@
           - ci/e2e_pi.sh
           - ci/e2e_setup.py
           - ci/e2e_test.sh
-          - ci/image-v2.yml
+          - ci/image.yml
           - ci/kiosk-browser.Dockerfile
           - ci/kiosk_seed.py
           - ci/kiosk_smoke.mjs
-          - ci/smoke_v2.py
+          - ci/smoke.py
           - ci/ytdlp-requirements.txt
           - ci/zigbuild-requirements.txt
         compare_to: refs/heads/main
 
-e2e:v2:
-  extends: .v2_image_base
-  # Same stage as build:image:v2, which it needs: the repo's stage order is
+e2e:
+  extends: .image_base
+  # Same stage as build:image, which it needs: the repo's stage order is
   # lint -> test -> build, and `needs` may only point at the current or an
   # earlier stage, so an e2e job in `test` cannot need a `build`-stage job.
   stage: build
-  rules: !reference [.v2_e2e_rules, rules]
-  # The image under test is the one build:image:v2 pushed for this ref.
+  rules: !reference [.e2e_rules, rules]
+  # The image under test is the one build:image pushed for this ref.
   needs:
-    - job: build:image:v2
+    - job: build:image
   variables:
-    IMAGE: $CI_REGISTRY_IMAGE:v2-$CI_COMMIT_REF_SLUG
+    IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
   # The job measures around 5 minutes; the cap only catches a hang.
   timeout: 15m
   script:

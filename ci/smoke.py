@@ -1,4 +1,4 @@
-"""Smoke checks run inside the v2 image by ci/image-v2.yml (`python -c`).
+"""Smoke checks run inside the image by ci/image.yml (`python -c`).
 
 Uses only the image's own Python: the hardened runtime has no shell or curl.
 """
@@ -41,7 +41,7 @@ except urllib.error.HTTPError as e:
     assert e.code == 404, e.code
 
 # The bundled amd64 agent (this is the amd64 image, so it runs without qemu)
-# prints exactly the VERSION the server publishes: Dockerfile.v2 writes that
+# prints exactly the VERSION the server publishes: Dockerfile writes that
 # file from the same crate version and agent sha the binary is built with.
 AGENT_DIR = "/app/agent-bin"
 with open(f"{AGENT_DIR}/VERSION", encoding="utf-8") as f:

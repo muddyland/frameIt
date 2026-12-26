@@ -1,6 +1,6 @@
-"""Seeds a v2 server for ci/kiosk_smoke.mjs: one poster, one cached trailer, one frame.
+"""Seeds a server for ci/kiosk_smoke.mjs: one poster, one cached trailer, one frame.
 
-Run inside the v2 image (`python -c`), next to a server that was started with
+Run inside the image (`python -c`), next to a server that was started with
 FRAMEIT_DISABLE_WORKERS=true. Prints what the browser needs as one line of JSON:
 the tokens are this throwaway server's.
 """

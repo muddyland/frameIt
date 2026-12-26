@@ -1,99 +1,18 @@
-# ── Project-specific ──────────────────────────────────────────────────────────
-.venv/
-images/*
-videos/*
-config/*
+# Local runtime state. config/ holds secret.key.
+/config/
+/images/
+/videos/
+.env
 secrets.env
-static/dist/
 
-# Agent build output
-agent/dist/
-*.pyz
+# Rust
+target/
 
-# ── Python ────────────────────────────────────────────────────────────────────
+# Web (web/.gitignore has the rest)
+node_modules/
+dist/
+
+# Python: only the helpers in ci/ and tools/
+.venv/
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-*.egg
-*.egg-info/
-.eggs/
-MANIFEST
-.installed.cfg
-
-# Distribution / packaging
-build/
-dist/
-develop-eggs/
-downloads/
-eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-
-# PyInstaller
-*.manifest
-*.spec
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# ── Testing / coverage ────────────────────────────────────────────────────────
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
-.pytest_cache/
-cover/
-
-# ── Environments ──────────────────────────────────────────────────────────────
-.env
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
-# ── Flask ─────────────────────────────────────────────────────────────────────
-instance/
-.webassets-cache
-
-# ── Type checkers / linters ───────────────────────────────────────────────────
-.mypy_cache/
-.dmypy.json
-dmypy.json
-.pyre/
-.pytype/
-.ruff_cache/
-pyrightconfig.json
-
-# ── Tools ─────────────────────────────────────────────────────────────────────
-.pdm.toml
-poetry.toml
-__pypackages__/
-.spyderproject
-.spyproject
-.ropeproject
-cython_debug/
-.ipynb_checkpoints
-profile_default/
-ipython_config.py
-celerybeat-schedule
-celerybeat.pid
-*.sage.py
-/site
-docs/_build/
-.pybuilder/
-target/

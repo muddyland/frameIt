@@ -1,10 +1,10 @@
-# FrameIT v2: the Vue apps (admin + kiosk) in web/. Runs on main, and on
+# The Vue apps (admin + kiosk) in web/. Runs on main, and on
 # branches whose diff against main touches web/.
 #
 # npm reads NPM_CONFIG_REGISTRY natively; unset, it uses the public registry
 # the committed lockfile names.
 
-.v2_web_base:
+.web_base:
   image: node:24-alpine
   tags: [saas-linux-small-amd64]
   rules:
@@ -28,25 +28,25 @@
       - .npm
 
 web:lint:
-  extends: .v2_web_base
+  extends: .web_base
   stage: lint
   script:
     - npm run lint
 
 web:typecheck:
-  extends: .v2_web_base
+  extends: .web_base
   stage: lint
   script:
     - npm run typecheck
 
 web:test:
-  extends: .v2_web_base
+  extends: .web_base
   stage: test
   script:
     - npm test
 
 web:build:
-  extends: .v2_web_base
+  extends: .web_base
   stage: build
   script:
     - npm run build

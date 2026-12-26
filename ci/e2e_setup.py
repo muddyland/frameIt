@@ -1,6 +1,6 @@
-"""Seeds the v2 server for the end-to-end test (ci/e2e.yml, ci/e2e_test.sh).
+"""Seeds the server for the end-to-end test (ci/e2e.yml, ci/e2e_test.sh).
 
-Run inside the v2 image (`python -`), next to a server started with
+Run inside the image (`python -`), next to a server started with
 FRAMEIT_DISABLE_WORKERS=true: one admin, one poster, one cached trailer,
 three enrollment tokens (an enrollment token works once, and the test brings
 up three fake Pis) and one API token for the checks and the kiosk page. The

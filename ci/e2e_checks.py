@@ -1,6 +1,6 @@
 """The API-side checks of the end-to-end test (ci/e2e.yml, ci/e2e_test.sh).
 
-Run inside the v2 image (`python -`) once per phase; ci/e2e_test.sh picks the
+Run inside the image (`python -`) once per phase; ci/e2e_test.sh picks the
 phase with $E2E_PHASE and passes the frame id, the API token and the versions
 in the environment. Every phase exits non-zero on the first failed assertion,
 so the job's trace says which check broke.
