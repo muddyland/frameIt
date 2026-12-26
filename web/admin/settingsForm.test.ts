@@ -359,6 +359,10 @@ describe('single sign-on', () => {
   it('keeps, replaces or removes the secret', () => {
     expect(changesFrom(edited({ ssoSecret: ' new ' }), stored)).toEqual({ oidc_client_secret: 'new' });
     expect(changesFrom(edited({ ssoSecretRemove: true }), stored)).toEqual({ oidc_client_secret: null });
+    // Typed text left in the disabled field must not win over removal.
+    expect(changesFrom(edited({ ssoSecret: 'typed', ssoSecretRemove: true }), stored)).toEqual({
+      oidc_client_secret: null,
+    });
   });
 
   it('asks for the secret again when the issuer changes', () => {
