@@ -456,6 +456,12 @@ async fn attempts_are_limited_apart_from_the_password() {
     let mut c = rig.server.client();
     let r = c.get("/api/auth/oidc/start").await;
     assert_refused(&r, "throttled");
+    // A `next` one byte over the limit is dropped before the throttle, so a
+    // throttled start repeats nothing of it in the `Location` either.
+    let long = format!("/{}", "a".repeat(2000));
+    let r = c.get(&format!("/api/auth/oidc/start?next={long}")).await;
+    assert_refused(&r, "throttled");
+    assert!(!location(&r).contains("redirect"), "{}", location(&r));
     let r = c.get("/api/auth/oidc/callback?state=x&code=y").await;
     assert_refused(&r, "throttled");
     assert_eq!(rig.provider.requests(), before);
