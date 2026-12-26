@@ -23,7 +23,7 @@ unset.
 | `IMAGES_DIR` | `./images` | Poster and now-playing artwork. Created if missing. |
 | `VIDEOS_DIR` | `./videos` | Cached trailers. Created if missing. |
 | `AGENT_BIN_DIR` | `/app/agent-bin` | The agent builds this server offers: `VERSION`, `SHA256SUMS` and `frameit-agent-linux-{amd64,arm64,arm}`, as the image has them. Read once at start. Missing: the server starts with no agent to offer. |
-| `SECRET_KEY` | unset | Signs admin sessions and derives every frame token. At least 16 characters. Unset: read from `DATA_DIR/secret.key`, created (random, 64 hex, mode 0600) if missing. An existing key file with looser permissions is tightened to 0600, never regenerated, so v1's key carries over and its kiosk URLs and frame tokens stay valid. Changing the key signs every admin out and invalidates every frame token. |
+| `SECRET_KEY` | unset | Signs admin sessions and derives every frame token. At least 16 characters. Unset: read from `DATA_DIR/secret.key`, created (random, 64 hex, mode 0600) if missing. An existing key file with looser permissions is tightened to 0600, never regenerated, so v1's key carries over and its kiosk URLs and frame tokens stay valid. Changing the key signs every admin out who used the password, invalidates every frame token, and makes the stored OIDC client secret unreadable: enter that again. |
 | `TRUSTED_PROXY_HOPS` | `1` | Reverse proxies in front of the server (0-16). The client address (login and enrollment throttling, logs) is the Nth `X-Forwarded-For` entry from the right, and only that: entries further left are client-supplied and ignored. `X-Forwarded-Proto` and `X-Forwarded-Host` are read by the same rule, for the server address in install commands and kiosk URLs (`https` and `wss` both mean https); without them it is plain http and `Host`. Fewer entries than N, or `0`: the TCP peer. **Set `0` when clients reach the server directly**; otherwise anyone can pick their own address and dodge the login lockout. |
 | `FORCE_HTTPS` | off | `1`/`true`/`yes`/`on`: the session cookie gets `Secure`, and every response sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`. Only for a deployment actually served over HTTPS: on plain HTTP the browser drops a Secure cookie and nobody can sign in. |
 | `MAX_UPLOAD_MB` | `16` | Largest poster or now-playing artwork upload (1-4096), the whole request counted. Every other API body stops at 1 MiB. |
@@ -31,7 +31,8 @@ unset.
 | `YTDLP_BIN` | `/usr/local/bin/yt-dlp` | yt-dlp, run for each trailer download. Missing: the server starts anyway and trailers play from YouTube. The three `*_BIN` paths must be absolute. |
 | `DENO_BIN` | `/usr/local/bin/deno` | The JavaScript runtime yt-dlp uses for YouTube. |
 | `FFMPEG_BIN` | `/usr/bin/ffmpeg` | Merges separate video and audio streams, for 720p. `ffprobe` is expected next to it. Missing: only pre-merged streams, usually 480p or less. |
-| `MAINTENANCE_INTERVAL_SECONDS` | `900` | How often the maintenance sweep runs (10 s to 7 days): log retention, expired enrollment tokens, orphaned videos, stalled downloads. |
+| `SSL_CERT_FILE` | unset | A PEM file with CA certificates to trust besides the public ones, for a sign-in provider behind a private CA. Read once at start. A file that can't be used is an error in the log and in the settings page's **Test**, and stops single sign-on only. The hardened base image sets it to its own bundle. |
+| `MAINTENANCE_INTERVAL_SECONDS` | `900` | How often the maintenance sweep runs (10 s to 7 days): log retention, expired enrollment tokens and OIDC sessions, orphaned videos, stalled downloads. |
 | `FRAMEIT_DISABLE_WORKERS` | off | `1`: no download worker or maintenance sweep (tests, one-shot commands). |
 | `RUST_LOG` | `info` | Log filter (`tracing-subscriber` syntax), e.g. `frameit_server=debug`. |
 
@@ -86,6 +87,33 @@ v1.
 - API tokens (`POST /api/api-tokens {name}`, shown once) authenticate with
   `Authorization: Bearer fit_...`, have full admin scope and need no CSRF
   token. Only their sha256 is stored. `DELETE /api/api-tokens/{id}` revokes one.
+
+### Single sign-on
+
+[Single sign-on](../../README.md#single-sign-on) has the steps for an
+administrator, and `src/oidc/mod.rs` the threats and the reasons.
+
+- The settings are `public_url` and `oidc_*` in `GET`/`PATCH /api/settings`.
+  `oidc_client_secret` can only be written: the answer has
+  `oidc_client_secret_set`. When the issuer changes, the secret has to be sent
+  again or removed, so that a stored one never goes to another provider.
+- `POST /api/settings/oidc-test {issuer, scopes}` reads the discovery document and
+  the keys and answers `{ok, message, warnings}`.
+- `GET /api/auth/session` has the button as `sso: {name, url}`, or `null`.
+- `GET /api/auth/oidc/start?next=<page>` sends the browser to the provider, and
+  `/api/auth/oidc/callback` is where it comes back. An error leads to
+  `/admin/login?error=<code>`; the reason is in the log. Ten attempts in five
+  minutes from one client address lock it out for five minutes, separately from the
+  password. A successful sign-in resets the count.
+- A session is a row in `oidc_session`, and the cookie holds a random token. Every
+  request compares the row with the current settings. It lasts a day, and signing
+  out deletes it. It doesn't depend on the password, but changing that ends all
+  other sessions of both kinds.
+- From such a session the local admin's password can be changed, with the current
+  password, as from any other. First-run setup can't be done this way.
+
+`tests/oidc.rs` runs all of this against a provider of its own
+(`tests/common/provider.rs`), over TLS and without a network.
 
 Every `/api` route is registered in `src/routes.rs` with its access level, and
 `tests/route_coverage.rs` fails if any route outside the public allowlist

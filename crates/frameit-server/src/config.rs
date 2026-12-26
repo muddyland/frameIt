@@ -60,6 +60,10 @@ pub struct Config {
     pub ytdlp_bin: PathBuf,
     pub deno_bin: PathBuf,
     pub ffmpeg_bin: PathBuf,
+    /// `SSL_CERT_FILE`: certificates to trust besides the public ones, for a
+    /// sign-in provider behind a private CA. Read by [`crate::oidc`], which also
+    /// reports a bad file: nothing else needs it.
+    pub extra_ca: Option<PathBuf>,
 }
 
 // Never print the secret key, not even in a debug dump.
@@ -81,6 +85,7 @@ impl fmt::Debug for Config {
             .field("ytdlp_bin", &self.ytdlp_bin)
             .field("deno_bin", &self.deno_bin)
             .field("ffmpeg_bin", &self.ffmpeg_bin)
+            .field("extra_ca", &self.extra_ca)
             .finish()
     }
 }
@@ -115,6 +120,7 @@ impl Config {
         let ytdlp_bin = binary(&get, "YTDLP_BIN", "/usr/local/bin/yt-dlp")?;
         let deno_bin = binary(&get, "DENO_BIN", "/usr/local/bin/deno")?;
         let ffmpeg_bin = binary(&get, "FFMPEG_BIN", "/usr/bin/ffmpeg")?;
+        let extra_ca = get("SSL_CERT_FILE").map(PathBuf::from);
 
         for (name, path) in [
             ("DATA_DIR", &data_dir),
@@ -156,6 +162,7 @@ impl Config {
             ytdlp_bin,
             deno_bin,
             ffmpeg_bin,
+            extra_ca,
         })
     }
 }

@@ -7,7 +7,7 @@
 //! 401 before its path or body is looked at; and it checks that every
 //! `Access::Public` route is on its explicit allowlist (the Auth section of
 //! Contract 2: healthz, auth/session, auth/setup, auth/login, agents/enroll,
-//! agents/ws, agents/releases/*, kiosk/*, now-playing). Making a new route
+//! agents/ws, agents/releases/*, kiosk/*, now-playing; and auth/oidc/*, #64). Making a new route
 //! public therefore means changing that test too, which a reviewer sees.
 
 use axum::{
@@ -20,8 +20,8 @@ use axum::{
 use crate::error::{api_method_not_allowed, api_not_found};
 use crate::state::AppState;
 use crate::{
-    agents, api_tokens, auth, enrollment, frames, healthz, kiosk, now_playing, posters, settings,
-    trailers,
+    agents, api_tokens, auth, enrollment, frames, healthz, kiosk, now_playing, oidc, posters,
+    settings, trailers,
 };
 
 /// Largest body the API reads, except on [`ApiRoute::upload`] routes. JSON
@@ -78,6 +78,14 @@ pub fn api_routes() -> Vec<ApiRoute> {
         r("/auth/session", Method::GET, Public, get(auth::get_session)),
         r("/auth/setup", Method::POST, Public, post(auth::setup)),
         r("/auth/login", Method::POST, Public, post(auth::login)),
+        // Public: how somebody without a session gets one from the provider.
+        r("/auth/oidc/start", Method::GET, Public, get(oidc::start)),
+        r(
+            "/auth/oidc/callback",
+            Method::GET,
+            Public,
+            get(oidc::callback),
+        ),
         r("/auth/logout", Method::POST, Admin, post(auth::logout)),
         r(
             "/auth/password",
@@ -199,6 +207,7 @@ pub fn api_routes() -> Vec<ApiRoute> {
             Admin,
             post(settings::regenerate_now_playing_token),
         ),
+        r("/settings/oidc-test", Method::POST, Admin, post(oidc::test)),
         // posters
         r("/posters", Method::GET, Admin, get(posters::list)),
         r("/posters", Method::POST, Admin, post(posters::upload)).upload(),

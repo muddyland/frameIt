@@ -27,13 +27,14 @@ export function json(body: unknown, status = 200, headers: Record<string, string
 
 export const csrfRejected = () => json({ detail: 'CSRF token missing or invalid' }, 403);
 
-export const SIGNED_OUT: Session = { setup_required: false, user: null, csrf: null };
+export const SIGNED_OUT: Session = { setup_required: false, user: null, csrf: null, sso: null };
 export const SIGNED_IN: Session = {
   setup_required: false,
-  user: { id: 1, username: 'muddy' },
+  user: { id: 1, username: 'muddy', sso: false },
   csrf: 'token-1',
+  sso: null,
 };
-export const FIRST_RUN: Session = { setup_required: true, user: null, csrf: null };
+export const FIRST_RUN: Session = { setup_required: true, user: null, csrf: null, sso: null };
 
 export function frame(over: Partial<Frame> = {}): Frame {
   return {

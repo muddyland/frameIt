@@ -35,8 +35,17 @@ async function save() {
     >
       {{ error }}
     </p>
-    <!-- For password managers: which account the new password belongs to. -->
+    <p
+      v-if="session.user?.sso"
+      class="muted"
+      data-test="local-account"
+    >
+      This is the password of the local administrator account. Your account at the sign-in provider isn't changed.
+    </p>
+    <!-- For password managers: which account the new password belongs to. Not known to
+         somebody from the sign-in provider. -->
     <input
+      v-else
       type="text"
       class="visually-hidden"
       name="username"

@@ -38,6 +38,9 @@ pub async fn run_once(state: &AppState) {
     if let Err(e) = remove_expired_enrollment_tokens(state).await {
         tracing::error!("[maintenance] removing expired enrollment tokens failed: {e}");
     }
+    if let Err(e) = remove_expired_oidc_sessions(state).await {
+        tracing::error!("[maintenance] removing expired OIDC sessions failed: {e}");
+    }
     if let Err(e) = sweep_orphan_videos(state).await {
         tracing::error!("[maintenance] video sweep failed: {e}");
     }
@@ -81,6 +84,15 @@ pub async fn remove_expired_enrollment_tokens(state: &AppState) -> Result<u64, s
         tracing::info!("[maintenance] removed {removed} expired enrollment token(s)");
     }
     Ok(removed)
+}
+
+/// Deletes sessions that are over. They no longer work; this only tidies up.
+pub async fn remove_expired_oidc_sessions(state: &AppState) -> Result<u64, sqlx::Error> {
+    sqlx::query("DELETE FROM oidc_session WHERE expires_at <= ?")
+        .bind(now())
+        .execute(&state.db.write)
+        .await
+        .map(|done| done.rows_affected())
 }
 
 /// Deletes cached media with no trailer row and returns how many files. Files of

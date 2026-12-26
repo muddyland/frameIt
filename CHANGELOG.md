@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Operator action:** copy `frameit-v2.db` before you upgrade, with the server
+stopped. This version adds to the database, and an older server doesn't start on it
+any more: going back needs that copy.
+
+### New
+
+- Single sign-on with an OpenID Connect provider, set up under **Settings → Single sign-on** (see [Single sign-on](README.md#single-sign-on) in the README). It is off by default, and nobody gets in until you allow a user or a group. Everybody you allow is an administrator. The password keeps working
+- `SSL_CERT_FILE` names CA certificates to trust besides the public ones, for a provider behind a private CA
+
 ## 2.0.0 — Rust server, Vue web app, Rust agent
 
 **Operator action:** upgrading from v1 needs the v2 installer run on every Pi

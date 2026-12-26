@@ -92,6 +92,58 @@ describe('login', () => {
   });
 });
 
+describe('login with the sign-in provider', () => {
+  const sso = { name: 'Home', url: 'https://frames.example.com/api/auth/oidc/start' };
+
+  async function login(path: string, over: object = { sso }) {
+    await open(path, { 'GET /auth/session': () => json({ ...SIGNED_OUT, ...over }) });
+  }
+
+  it('has no button while it is off', async () => {
+    await login('/login', {});
+    expect(wrapper.find('[data-test="sso"]').exists()).toBe(false);
+  });
+
+  it('starts on the public address, in this tab, with the page asked for', async () => {
+    await login('/settings#sso');
+    const button = wrapper.get('[data-test="sso"]');
+    expect(button.text()).toBe('Sign in with Home');
+    expect(button.attributes('href')).toBe(`${sso.url}?next=%2Fsettings%23sso`);
+    expect(button.attributes('target')).toBeUndefined();
+    // The password form is still there.
+    expect(wrapper.find('input[name="password"]').exists()).toBe(true);
+  });
+
+  it('does not pass on an address outside the app', async () => {
+    await login('/login?redirect=//evil.example');
+    expect(wrapper.get('[data-test="sso"]').attributes('href')).toBe(`${sso.url}?next=%2F`);
+  });
+
+  it.each([
+    ['denied', "You're not allowed to sign in here"],
+    ['expired', 'took too long'],
+    ['provider', 'The password still works.'],
+    ['failed', "That sign-in didn't work."],
+    ['constructor', "That sign-in didn't work."],
+  ])('says why it did not work: %s', async (code, text) => {
+    await login(`/login?error=${code}`);
+    expect(alertText()).toContain(text);
+  });
+
+  it('shows who is signed in, and whose password the dialog changes', async () => {
+    const { calls } = await open('/posters', {
+      'GET /auth/session': () => json({ ...SIGNED_IN, user: { id: null, username: 'Ann', sso: true }, sso }),
+      'GET /posters': () => json([]),
+      'GET /trailers': () => json([]),
+    });
+    expect(wrapper.get('.username').text()).toBe('Ann');
+    await wrapper.get('[data-test="change-password"]').trigger('click');
+    expect(wrapper.get('[data-test="local-account"]').text()).toContain('local administrator account');
+    expect(wrapper.find('dialog input[name="username"]').exists()).toBe(false);
+    expect(calls.some((c) => c.path === '/auth/password')).toBe(false);
+  });
+});
+
 describe('setup', () => {
   const form = { username: 'muddy', password: 'long enough', confirm: 'long enough' };
 

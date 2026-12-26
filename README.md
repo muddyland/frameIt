@@ -17,6 +17,7 @@ FrameIT turns a Raspberry Pi and a monitor into a self-updating movie poster dis
 - Agent update from the server — push a new agent build without touching the Pi
 - API tokens for scripts and integrations
 - A single admin account, created on first visit; no config files needed
+- Optional single sign-on with an OpenID Connect provider, set up in the admin UI
 
 ---
 
@@ -235,12 +236,12 @@ Rotation is configured per-frame from the admin panel (0°, 90°, 180°, 270°).
 | Page | What it is for |
 |------|----------------|
 | Setup | First visit only: creates the one admin account |
-| Sign in | Login; rate-limited with lockout |
+| Sign in | Login; rate-limited with lockout. With single sign-on on, also a button for the provider |
 | Dashboard | Frames online/offline, agent status, recent activity |
 | Posters | Upload posters, view them in full, set the banner text above and below, manage the rotation pool |
 | Trailers | Add YouTube trailers by URL or video ID and play them; the download is queued at once |
 | Frames | **Add frame** (token and install command), **Configure** and **Agent** per frame, **Re-enroll this frame**, delete, and the list of enrollment tokens |
-| Settings | **New frames** (defaults), **Content** (default poster text, pool order, trailer mix), **Now Playing**, **API tokens**, **System** (dashboard auto-refresh, activity log retention, password) |
+| Settings | **New frames** (defaults), **Content** (default poster text, pool order, trailer mix), **Now Playing**, **API tokens**, **Single sign-on**, **System** (dashboard auto-refresh, activity log retention, password) |
 
 Each registered frame has two buttons:
 
@@ -250,6 +251,33 @@ Each registered frame has two buttons:
 **Preview** opens what a frame shows in a new tab, upright whatever the frame's rotation. It takes a turn in that frame's rotation, so the dashboard then lists what the preview showed last. A trailer that isn't cached yet appears as a picture.
 
 Commands reach the frames over the server's event stream, so **Next**, **Refresh** and now-playing artwork land without the frame asking for them.
+
+---
+
+## Single sign-on
+
+People can sign in to the admin pages with an OpenID Connect provider. The password always keeps working next to it.
+
+At the provider, create a client for the authorization code flow:
+
+- **Redirect URL**: `<public URL>/api/auth/oidc/callback`. The settings page shows it, with a copy button.
+- **Client type**: confidential (with a client secret), or public (PKCE only).
+- **PKCE**: S256. FrameIT always sends it, so it can be required.
+- **ID token signature**: RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA with Ed25519. HS256 is not accepted.
+
+Then open **Settings → Single sign-on** in FrameIT:
+
+1. Enter the issuer URL (`https` only), the client ID and the client secret. Leave the secret empty for a public client.
+2. Enter the public URL, the address people open FrameIT with, for example `https://frames.example.com`.
+3. Choose **Test**. It reads the provider's discovery document and keys, and says what is wrong. It doesn't check the client ID, the secret or the redirect URL; only a real sign-in does.
+4. Add who may sign in, one per line. **With both lists empty, nobody can.**
+   - **Allowed users**: an e-mail address the provider marks as verified (`email_verified`), or a subject (`sub`). User names don't count, because people can often change their own.
+   - **Allowed groups**: a name from the `groups` claim, exactly as the provider sends it. Some providers send it only with the scope `groups`, and some send `name@domain`.
+5. Switch it on and save. No restart is needed.
+
+Everybody you allow has the same full admin rights as the password. When somebody is refused, the server's log has their `sub`, verified address and groups, which is what to put on the lists.
+
+A provider with a certificate from a private CA: set `SSL_CERT_FILE` to a PEM file with the CA's certificate, in a path the server can read, and restart. The public CAs stay trusted.
 
 ---
 
@@ -270,6 +298,8 @@ What it does do:
 | | |
 |---|---|
 | Admin session | Signed cookie, `HttpOnly`, `SameSite=Lax`, bound to the password: changing the password signs out every other session |
+| Single sign-on | Off by default, and closed until a user or group is allowed. Authorization code flow with PKCE, `state` and `nonce`, each good for one sign-in in the browser that started it. A session lasts a day, and ends at once when its user is taken off the list or single sign-on is switched off |
+| Client secret | Encrypted in the database with a key derived from `secret.key`, and never shown again |
 | Admin API | CSRF token required on every state-changing request |
 | Login | Rate-limited with lockout; 8-character minimum password, hashed with argon2id |
 | Agents | Per-frame credential issued at enrollment, compared in constant time; one connection per frame |
@@ -280,9 +310,12 @@ What it does do:
 | Pi sudo | Limited to a fixed set of commands plus one fixed-arity Wi-Fi helper |
 | Headers | `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` and a Content-Security-Policy on every response; HSTS with `FORCE_HTTPS` |
 
-Two things worth knowing:
+Things worth knowing:
 
 - **The agent's traffic is only as private as the connection.** The credential is protected against guessing but not against sniffing, and the installer and agent updates fetch code over the same connection. Keep frames on a network you trust, and use https beyond a trusted LAN.
+- **FrameIT hears about changes at the sign-in provider only at the next sign-in.** Somebody who is removed there, or leaves a group, stays signed in for up to a day. Take them off the list in FrameIT to end it at once.
+- **An API token belongs to nobody.** One that somebody created keeps working after they lose access; revoke it under **Settings → API tokens**.
+- **A copy of the whole `config` directory contains everything**, the client secret included: `secret.key` is next to the database.
 - **There are no "strict mode" switches any more.** v2 always requires agent and frame credentials; there is nothing to turn on after an upgrade.
 
 ---

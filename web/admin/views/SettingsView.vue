@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Clapperboard, Images, KeyRound, SlidersHorizontal, Tv } from '@lucide/vue';
+import { Clapperboard, Images, KeyRound, LogIn, SlidersHorizontal, Tv } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router';
 
@@ -9,6 +9,7 @@ import { copyText } from '../clipboard';
 import { timeSince } from '../format';
 import { changesFrom, formFrom, validateForm, type SettingsErrors, type SettingsForm } from '../settingsForm';
 import ChangePasswordDialog from '../components/ChangePasswordDialog.vue';
+import SsoSettings from '../components/SsoSettings.vue';
 import UiButton from '../components/ui/UiButton.vue';
 import UiField from '../components/ui/UiField.vue';
 import UiModal from '../components/ui/UiModal.vue';
@@ -40,6 +41,12 @@ const SECTIONS = [
   },
   { id: 'now-playing', label: 'Now Playing', icon: Clapperboard, fields: ['stale'] },
   { id: 'api-tokens', label: 'API tokens', icon: KeyRound, fields: [] },
+  {
+    id: 'sso',
+    label: 'Single sign-on',
+    icon: LogIn,
+    fields: ['publicUrl', 'ssoIssuer', 'ssoClientId', 'ssoSecret', 'ssoName', 'ssoScopes', 'ssoUsers', 'ssoGroups'],
+  },
   { id: 'system', label: 'System', icon: SlidersHorizontal, fields: ['refresh', 'retention'] },
 ] as const satisfies readonly { id: string; label: string; icon: unknown; fields: readonly (keyof SettingsForm)[] }[];
 
@@ -79,9 +86,21 @@ const form = ref<SettingsForm>({
   refresh: '',
   retention: '',
   stale: '',
+  publicUrl: '',
+  ssoEnabled: false,
+  ssoIssuer: '',
+  ssoClientId: '',
+  ssoSecret: '',
+  ssoSecretRemove: false,
+  ssoName: '',
+  ssoScopes: '',
+  ssoUsers: '',
+  ssoGroups: '',
 });
 const errors = ref<SettingsErrors>({});
 const saving = ref(false);
+
+const validate = () => validateForm(form.value, baseline.value ?? undefined);
 
 /** The sections with a field that can't be saved as it is. */
 const invalid = computed(() => SECTIONS.filter((s) => s.fields.some((f) => errors.value[f])).map((s) => s.id));
@@ -138,7 +157,7 @@ function onPinnedTypeChange() {
 watch(
   form,
   () => {
-    if (Object.keys(errors.value).length) errors.value = validateForm(form.value);
+    if (Object.keys(errors.value).length) errors.value = validate();
   },
   { deep: true },
 );
@@ -159,7 +178,7 @@ async function load() {
 
 async function save() {
   if (!baseline.value) return;
-  errors.value = validateForm(form.value);
+  errors.value = validate();
   if (Object.keys(errors.value).length) {
     // The message is next to its field, which may be in another section.
     const [first] = invalid.value;
@@ -178,6 +197,12 @@ async function save() {
     form.value = formFrom(updated);
     errors.value = {};
     toasts.show('success', 'Settings saved.');
+    if (Object.keys(changes).some((key) => key === 'public_url' || key.startsWith('oidc_'))) {
+      // The sign-in page's button. And whoever signed in through the provider may
+      // just have ended their own session.
+      await session.load();
+      if (!session.user) api.onUnauthorized();
+    }
   } catch (e) {
     toasts.failure(e);
   } finally {
@@ -196,7 +221,7 @@ function hasUnsavedChanges(): boolean {
   // so an invalid form counts as edited too: the server's row is always valid.
   return (
     Object.keys(changesFrom(form.value, baseline.value)).length > 0
-    || Object.keys(validateForm(form.value)).length > 0
+    || Object.keys(validate()).length > 0
   );
 }
 
@@ -804,6 +829,21 @@ const passwordOpen = ref(false);
               Create token
             </UiButton>
           </div>
+        </section>
+
+        <section
+          v-show="section === 'sso'"
+          class="card"
+          aria-labelledby="sso"
+        >
+          <h2 id="sso">
+            Single sign-on
+          </h2>
+          <SsoSettings
+            v-model="form"
+            :errors="errors"
+            :secret-set="baseline?.oidc_client_secret_set ?? false"
+          />
         </section>
 
         <section
