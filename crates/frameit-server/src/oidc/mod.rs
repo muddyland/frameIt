@@ -61,6 +61,10 @@ const COOKIE_PREFIX: &str = "o1.";
 const FLOW_COOKIE: &str = "frameit_oidc";
 const FLOW_PATH: &str = "/api/auth/oidc";
 const MAX_NAME: usize = 100;
+/// The longest `next` kept, in bytes: a longer one is replaced with `/` when
+/// the sign-in starts, so neither the flow table nor a failed callback's
+/// `Location` repeats it, and [`admin_page`] drops it as well.
+const MAX_NEXT_LEN: usize = 2000;
 
 /// Part of [`AppState`].
 pub struct Oidc {
@@ -396,7 +400,8 @@ async fn begin_session(
 /// isn't one. The rule of `web/admin/afterLogin.ts`: only a path inside the app.
 /// Resolved as a browser would, so `/../` can't lead out of it.
 fn admin_page(next: &str) -> String {
-    let inside = next.starts_with('/') && !next[1..].starts_with(['/', '\\']) && next.len() <= 2000;
+    let inside =
+        next.starts_with('/') && !next[1..].starts_with(['/', '\\']) && next.len() <= MAX_NEXT_LEN;
     Url::parse(&format!("http://app/admin{next}"))
         .ok()
         .filter(|url| inside && url.path().starts_with("/admin/"))
@@ -465,6 +470,14 @@ pub async fn start(
 ) -> ApiResult<Response> {
     let config = Config::load(&state.db.read).await?.ok_or_else(off)?;
     let next = param(query.as_deref(), "next").unwrap_or_else(|| "/".into());
+    // Before the throttle and before the flow table: a `next` too long to be a
+    // page is not worth keeping, and a failed callback must not repeat it in a
+    // `Location` header a proxy may reject.
+    let next = if next.len() > MAX_NEXT_LEN {
+        "/".into()
+    } else {
+        next
+    };
     if state.oidc.throttle.begin(&start_key(&ip)).is_err() {
         return Ok(sign_in_page("throttled", Some(&next), &[]));
     }

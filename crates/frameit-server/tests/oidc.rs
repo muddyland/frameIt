@@ -359,6 +359,29 @@ async fn only_a_page_of_this_app_is_opened_afterwards() {
 }
 
 #[tokio::test]
+async fn a_next_too_long_is_dropped_before_the_flow_is_stored() {
+    let rig = Rig::new(by_sub()).await;
+    let back = async |next: &str| {
+        let mut b = rig.browser();
+        let query = b.start(next).await;
+        let mut answer = rig.answer(&query);
+        answer.push(("error", "server_error".to_owned()));
+        b.come_back(&answer).await
+    };
+    // One byte over the limit: replaced with `/` at start, so the flow stores
+    // that and a failed callback has nothing to repeat in its `Location`.
+    let long = format!("/{}", "a".repeat(2000));
+    let r = back(&long).await;
+    assert_refused(&r, "failed");
+    assert!(!location(&r).contains("redirect"), "{}", location(&r));
+    // Exactly at the limit is still kept, so the password still leads there.
+    let at_limit = format!("/{}", "a".repeat(1999));
+    let r = back(&at_limit).await;
+    assert_refused(&r, "failed");
+    assert_eq!(query_of(location(&r))["redirect"], at_limit);
+}
+
+#[tokio::test]
 async fn the_providers_own_refusal_and_a_mixed_up_issuer() {
     let rig = Rig::new(by_sub()).await;
     let back = async |extra: &[(&'static str, &str)]| {
