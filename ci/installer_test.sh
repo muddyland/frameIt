@@ -153,6 +153,11 @@ cat >"$SHIMS/visudo" <<'EOF'
 [ -z "$FAKE_VISUDO_FAILS" ] || exit 1
 exec /usr/sbin/visudo "$@"
 EOF
+# "ip route show default". Without FAKE_ROUTE there is no default route.
+cat >"$SHIMS/ip" <<'EOF'
+#!/bin/sh
+[ -z "$FAKE_ROUTE" ] || echo "$FAKE_ROUTE"
+EOF
 # Damages the agent on its way in, not the manifest.
 cat >"$SHIMS/curl" <<'EOF'
 #!/bin/bash
@@ -495,6 +500,59 @@ install_as_root -- --server "$BASE" --token "$(new_token)"
 has "a failed stop is not fatal, and is reported" "Could not stop the old frameit-agent service" "$OUT"
 hasnt "and not called a success" "Stopped the old" "$OUT"
 rm "$T/stop-fails"
+wipe
+
+# ── dhcpcd to NetworkManager on a Pi without a cable ─────────────────────────
+
+section "A Pi on dhcpcd that is only on Wi-Fi"
+WLAN='default via 192.0.2.1 dev wlan0 proto dhcp src 192.0.2.7 metric 303'
+CABLE='default via 192.0.2.1 dev eth9 proto dhcp src 192.0.2.8 metric 202'
+PROFILES=/etc/NetworkManager/system-connections
+SWITCH="[disable] [--now] [dhcpcd]"
+touch "$T/dhcpcd"
+mkdir -p /opt/frameit-agent
+touch /opt/frameit-agent/agent.py # a v1 agent must survive the refusal
+BEFORE=$(snapshot)
+TOKEN=$(new_token)
+wifi_refused() { # <why>
+    install_as_root FAKE_ROUTE="$WLAN" -- --server "$BASE" --token "$TOKEN"
+    [[ "$RC" -ne 0 ]] || fail "installed: $1"
+    has "refused: $1" "only connected over Wi-Fi" "$OUT"
+    # The whole log: no apt-get, no "stop" and no "disable".
+    eq "  after one question to systemd" "$(cat "$LOG")" "systemctl DEBIAN_FRONTEND= [is-enabled] [dhcpcd]"
+    hasnt "  without enrolling" "Enrolling" "$OUT"
+    eq "  and nothing written" "$(snapshot)" "$BEFORE"
+}
+wifi_refused "NetworkManager is not installed"
+has "the output names the cause" "doesn't read the old settings in wpa_supplicant.conf" "$OUT"
+has "and a way out" "Plug in a network cable, log in over it if you use SSH, and run this again" "$OUT"
+has "and that a second run is safe" "Running the installer again is safe" "$OUT"
+mkdir -p "$PROFILES"
+printf '[connection]\nid=lan\ntype=ethernet\n' >"$PROFILES/lan.nmconnection"
+chmod 0600 "$PROFILES/lan.nmconnection"
+wifi_refused "NetworkManager has only a wired profile"
+printf '[connection]\nid=home\ntype=wifi\n\n[wifi]\nssid=home\n' >"$PROFILES/home.nmconnection"
+chmod 0644 "$PROFILES/home.nmconnection"
+wifi_refused "NetworkManager ignores a profile that others can read"
+
+wifi_installs() { # <why> <token> <default route>
+    install_as_root FAKE_ROUTE="$3" -- --server "$BASE" --token "$2"
+    [[ "$RC" -eq 0 ]] || fail "refused: $1"
+    ok "installed: $1"
+}
+chmod 0600 "$PROFILES/home.nmconnection"
+wifi_installs "NetworkManager has a Wi-Fi profile, and the refusals left the token usable" "$TOKEN" "$WLAN"
+has "  and dhcpcd is switched off" "$SWITCH" "$LOG"
+rm -r /etc/NetworkManager
+wifi_installs "a cable next to the Wi-Fi" "$(new_token)" "$CABLE"$'\n'"$WLAN"
+has "  and dhcpcd is switched off" "$SWITCH" "$LOG"
+wifi_installs "only a cable" "$(new_token)" "$CABLE"
+has "  and dhcpcd is switched off" "$SWITCH" "$LOG"
+install_as_root FAKE_ROUTE="$WLAN" FRAMEIT_INSTALL_NO_SYSTEMD=1 -- --server "$BASE" --token "$(new_token)"
+eq "FRAMEIT_INSTALL_NO_SYSTEMD=1 skips the check with the switch" "$RC $(grep -c ^systemctl "$LOG" || true)" "0 0"
+rm "$T/dhcpcd"
+wifi_installs "Wi-Fi without dhcpcd" "$(new_token)" "$WLAN"
+hasnt "  and nothing is switched off" "$SWITCH" "$LOG"
 wipe
 
 section "Other machines, and an ordinary user with sudo"
