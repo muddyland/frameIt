@@ -7,6 +7,7 @@ import KioskMessage from './KioskMessage.vue';
 import { takeKioskLocation } from './location';
 import { rotationStyle } from './rotation';
 import StillImage from './StillImage.vue';
+import TrailerStill from './TrailerStill.vue';
 import TrailerVideo from './TrailerVideo.vue';
 import TrailerYouTube from './TrailerYouTube.vue';
 
@@ -64,7 +65,7 @@ function stillFailed() {
   <div
     class="screen"
     data-test="screen"
-    :style="rotationStyle(kiosk?.rotation.value ?? 0)"
+    :style="rotationStyle(kiosk?.rotation.value ?? 0, preview)"
   >
     <KioskMessage
       v-if="!kiosk"
@@ -117,6 +118,13 @@ function stillFailed() {
             @remaining="kiosk.player.remaining(turn, $event)"
             @ended="kiosk.player.ended(turn)"
             @failed="kiosk.player.failed(turn)"
+          />
+          <TrailerStill
+            v-else-if="preview"
+            :key="`still-${turn}`"
+            :video-id="trailer.youtube_id"
+            @started="kiosk.player.started(turn)"
+            @ended="kiosk.player.ended(turn)"
           />
           <TrailerYouTube
             v-else

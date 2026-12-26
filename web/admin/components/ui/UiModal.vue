@@ -7,13 +7,15 @@ import { onMounted, useId, useTemplateRef, watch } from 'vue';
  * inert, handles Esc and gives focus back afterwards.
  *
  * The parent owns `open`. A click on the backdrop does nothing, so a stray tap
- * can't throw away a half-filled form.
+ * can't throw away a half-filled form, unless the dialog is `dismissable`.
  */
 const props = defineProps<{
   open: boolean;
   title: string;
   /** For content that needs the room: a log, a picker. */
   wide?: boolean;
+  /** Nothing to lose in it: a click on the backdrop closes it. */
+  dismissable?: boolean;
 }>();
 const emit = defineEmits<{ close: [] }>();
 
@@ -30,6 +32,14 @@ function sync() {
 onMounted(sync);
 watch(() => props.open, sync, { flush: 'post' });
 
+/** The backdrop belongs to the dialog element, and so does its padding: only the position tells. */
+function onClick(e: MouseEvent) {
+  if (!props.dismissable || e.target !== dialog.value) return;
+  const box = dialog.value!.getBoundingClientRect();
+  const inside = e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+  if (!inside) emit('close');
+}
+
 /** Browsers close a dialog on a second Esc even when `cancel` is prevented. */
 function onClose() {
   if (props.open) emit('close');
@@ -44,6 +54,7 @@ function onClose() {
     :aria-labelledby="titleId"
     @cancel.prevent="emit('close')"
     @close="onClose"
+    @click="onClick"
   >
     <!-- Not kept while closed, so a reopened form starts empty. -->
     <template v-if="open">

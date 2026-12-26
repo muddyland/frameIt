@@ -237,15 +237,17 @@ Rotation is configured per-frame from the admin panel (0°, 90°, 180°, 270°).
 | Setup | First visit only: creates the one admin account |
 | Sign in | Login; rate-limited with lockout |
 | Dashboard | Frames online/offline, agent status, recent activity |
-| Posters | Upload posters, set the banner text above and below, manage the rotation pool |
-| Trailers | Add YouTube trailers by URL or video ID; the download is queued at once |
+| Posters | Upload posters, view them in full, set the banner text above and below, manage the rotation pool |
+| Trailers | Add YouTube trailers by URL or video ID and play them; the download is queued at once |
 | Frames | **Add frame** (token and install command), **Configure** and **Agent** per frame, **Re-enroll this frame**, delete, and the list of enrollment tokens |
-| Settings | New frame defaults, default poster text, content pool, system (dashboard auto-refresh, activity log retention), Now Playing token, API tokens, account |
+| Settings | **New frames** (defaults), **Content** (default poster text, pool order, trailer mix), **Now Playing**, **API tokens**, **System** (dashboard auto-refresh, activity log retention, password) |
 
 Each registered frame has two buttons:
 
 - **Configure** — display name, rotation (0°/90°/180°/270°), interval, content (pool or pinned item), and whether the frame shows "Now Playing" album art
 - **Agent** (enabled once the agent is installed) — system info, services, display on/off, kiosk reload, `apt update`/`apt upgrade` with live streamed output, reboot, agent self-update, network / Wi-Fi config
+
+**Preview** opens what a frame shows in a new tab, upright whatever the frame's rotation. It takes a turn in that frame's rotation, so the dashboard then lists what the preview showed last. A trailer that isn't cached yet appears as a picture.
 
 Commands reach the frames over the server's event stream, so **Next**, **Refresh** and now-playing artwork land without the frame asking for them.
 

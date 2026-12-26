@@ -8,6 +8,7 @@ const {
   busy = false,
   disabled = false,
   to = undefined,
+  href = undefined,
 } = defineProps<{
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
   type?: 'button' | 'submit';
@@ -16,6 +17,8 @@ const {
   disabled?: boolean;
   /** Makes it a link that looks like a button. */
   to?: RouteLocationRaw;
+  /** The same for a page outside the admin app, in a new tab. */
+  href?: string;
 }>();
 </script>
 
@@ -28,6 +31,16 @@ const {
   >
     <slot />
   </RouterLink>
+  <a
+    v-else-if="href"
+    :href="href"
+    target="_blank"
+    rel="noopener"
+    class="btn"
+    :class="variant"
+  >
+    <slot />
+  </a>
   <button
     v-else
     :type="type"

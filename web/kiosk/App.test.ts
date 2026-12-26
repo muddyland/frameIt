@@ -126,6 +126,17 @@ describe('the frame token', () => {
     expect(reads('next')).toBe(2);
   });
 
+  it('is absent in a preview: a trailer from YouTube is a picture, and none of its scripts run', async () => {
+    item = { ...TRAILER, cached_url: null };
+    await open({ address: '/kiosk/?frame=7' });
+    expect(find('youtube').exists()).toBe(false);
+    expect(find('trailer-still').attributes('src')).toBe('https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg');
+    await seconds(14);
+    expect(reads('next')).toBe(1);
+    await seconds(1);
+    expect(reads('next')).toBe(2);
+  });
+
   it('is put back for a reload', async () => {
     await open();
     let address = '';

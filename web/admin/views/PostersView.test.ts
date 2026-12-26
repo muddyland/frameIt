@@ -471,3 +471,31 @@ describe('posters page', () => {
     expect((wrapper.get('[data-test="edit-above"]').element as HTMLInputElement).value).toBe('Second');
   });
 });
+
+describe('poster preview', () => {
+  const dialog = () => wrapper.get('[data-test="preview-dialog"]');
+  const isOpen = () => (dialog().element as HTMLDialogElement).open;
+
+  it.each(['view', 'poster-image'])('shows the whole poster with its text, from %s', async (from) => {
+    await open();
+    expect(isOpen()).toBe(false);
+    await card(0).get(`[data-test="${from}"]`).trigger('click');
+    expect(isOpen()).toBe(true);
+    expect(wrapper.get('[data-test="preview-image"]').attributes('src')).toBe('/images/dune.jpg');
+    expect(dialog().get('.banner').text()).toBe('Dune');
+    await dialog().get('[aria-label="Close"]').trigger('click');
+    expect(isOpen()).toBe(false);
+  });
+
+  it('closes on a click beside it, not on one inside', async () => {
+    await open();
+    await card(0).get('[data-test="view"]').trigger('click');
+    const el = dialog().element;
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 200, 200));
+    await dialog().trigger('click', { clientX: 105, clientY: 105 });
+    await wrapper.get('[data-test="preview-image"]').trigger('click', { clientX: 1, clientY: 1 });
+    expect(isOpen()).toBe(true);
+    await dialog().trigger('click', { clientX: 20, clientY: 20 });
+    expect(isOpen()).toBe(false);
+  });
+});

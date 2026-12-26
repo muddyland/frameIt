@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { Clapperboard, Images, KeyRound, SlidersHorizontal, Tv } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { onBeforeRouteLeave } from 'vue-router';
+import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router';
 
 import { api } from '../api/client';
 import type { ApiToken, CreatedApiToken, Settings } from '../api/types';
@@ -24,6 +25,27 @@ const ROTATIONS = [
   { value: '180', label: '180° — Upside down' },
   { value: '270', label: '270° — Portrait (rotated left)' },
 ];
+
+/**
+ * One section at a time, named in the address so it can be linked to. All of them
+ * stay in the page: they are one form, and an edit survives a look elsewhere.
+ */
+const SECTIONS = [
+  { id: 'frames', label: 'New frames', icon: Tv, fields: ['interval', 'rotation', 'pinnedType', 'pinnedId'] },
+  {
+    id: 'content',
+    label: 'Content',
+    icon: Images,
+    fields: ['titleAbove', 'titleBelow', 'titleAboveOptions', 'titleBelowOptions', 'weight'],
+  },
+  { id: 'now-playing', label: 'Now Playing', icon: Clapperboard, fields: ['stale'] },
+  { id: 'api-tokens', label: 'API tokens', icon: KeyRound, fields: [] },
+  { id: 'system', label: 'System', icon: SlidersHorizontal, fields: ['refresh', 'retention'] },
+] as const satisfies readonly { id: string; label: string; icon: unknown; fields: readonly (keyof SettingsForm)[] }[];
+
+const route = useRoute();
+const router = useRouter();
+const section = computed(() => SECTIONS.find((s) => `#${s.id}` === route.hash)?.id ?? 'frames');
 
 const confirm = useConfirmStore();
 const session = useSessionStore();
@@ -60,6 +82,9 @@ const form = ref<SettingsForm>({
 });
 const errors = ref<SettingsErrors>({});
 const saving = ref(false);
+
+/** The sections with a field that can't be saved as it is. */
+const invalid = computed(() => SECTIONS.filter((s) => s.fields.some((f) => errors.value[f])).map((s) => s.id));
 
 /** The list behind the chosen type; null while it isn't loaded. */
 const pinnedLibrary = computed(() => {
@@ -135,7 +160,12 @@ async function load() {
 async function save() {
   if (!baseline.value) return;
   errors.value = validateForm(form.value);
-  if (Object.keys(errors.value).length) return;
+  if (Object.keys(errors.value).length) {
+    // The message is next to its field, which may be in another section.
+    const [first] = invalid.value;
+    if (first && !invalid.value.includes(section.value)) void router.replace({ hash: `#${first}` });
+    return;
+  }
   const changes = changesFrom(form.value, baseline.value);
   if (Object.keys(changes).length === 0) {
     toasts.show('info', 'Nothing to save.');
@@ -169,6 +199,8 @@ function hasUnsavedChanges(): boolean {
     || Object.keys(validateForm(form.value)).length > 0
   );
 }
+
+const dirty = computed(hasUnsavedChanges);
 
 // The legacy page warned before leaving with unsaved edits; the port had
 // dropped that. Both warnings are back: the router guard for in-app
@@ -333,447 +365,495 @@ const passwordOpen = ref(false);
     Loading…
   </p>
 
-  <form
+  <div
     v-else
-    @submit.prevent="save"
+    class="layout"
   >
-    <div class="cards">
-      <section
-        class="card"
-        aria-labelledby="defaults"
+    <nav
+      class="sections"
+      aria-label="Settings"
+    >
+      <RouterLink
+        v-for="s in SECTIONS"
+        :key="s.id"
+        :to="{ hash: `#${s.id}` }"
+        :class="{ current: section === s.id }"
+        :aria-current="section === s.id ? 'page' : undefined"
+        :data-test="`section-${s.id}`"
       >
-        <h2 id="defaults">
-          New frame defaults
-        </h2>
-        <p class="muted section-note">
-          Applied when a frame registers for the first time.
-        </p>
-        <UiField
-          v-model="form.interval"
-          label="Default interval"
-          type="number"
-          hint="Seconds each poster is shown before cycling, 10 to 86400."
-          :error="errors.interval"
-          data-test="interval"
+        <component
+          :is="s.icon"
+          :size="16"
+          aria-hidden="true"
         />
-        <UiField
-          label="Default rotation"
-          :error="errors.rotation"
+        {{ s.label }}
+        <span
+          v-if="invalid.includes(s.id)"
+          class="invalid"
+        ><span class="visually-hidden">has an error</span></span>
+      </RouterLink>
+    </nav>
+    <form @submit.prevent="save">
+      <div class="cards">
+        <section
+          v-show="section === 'frames'"
+          class="card"
+          aria-labelledby="defaults"
         >
-          <template #default="{ id, describedby }">
-            <select
-              :id="id"
-              v-model="form.rotation"
-              class="input"
-              :aria-describedby="describedby"
-              data-test="rotation"
-            >
-              <option
-                v-for="r in ROTATIONS"
-                :key="r.value"
-                :value="r.value"
-              >
-                {{ r.label }}
-              </option>
-            </select>
-          </template>
-        </UiField>
-        <UiField
-          label="Default content mode"
-          hint="What new frames show when they cycle content."
-        >
-          <template #default="{ id, describedby }">
-            <select
-              :id="id"
-              v-model="form.contentMode"
-              class="input"
-              :aria-describedby="describedby"
-              data-test="content-mode"
-            >
-              <option value="pool">
-                Pool — cycle through all active content
-              </option>
-              <option value="pinned">
-                Pinned — show one specific item
-              </option>
-            </select>
-          </template>
-        </UiField>
-        <template v-if="form.contentMode === 'pinned'">
+          <h2 id="defaults">
+            New frame defaults
+          </h2>
+          <p class="muted section-note">
+            Applied when a frame registers for the first time.
+          </p>
           <UiField
-            label="Pinned type"
-            :error="errors.pinnedType"
+            v-model="form.interval"
+            label="Default interval"
+            type="number"
+            hint="Seconds each poster is shown before cycling, 10 to 86400."
+            :error="errors.interval"
+            data-test="interval"
+          />
+          <UiField
+            label="Default rotation"
+            :error="errors.rotation"
           >
             <template #default="{ id, describedby }">
               <select
                 :id="id"
-                v-model="form.pinnedType"
+                v-model="form.rotation"
                 class="input"
                 :aria-describedby="describedby"
-                data-test="pinned-type"
-                @change="onPinnedTypeChange"
+                data-test="rotation"
               >
-                <option value="">
-                  — choose —
-                </option>
-                <option value="poster">
-                  Poster
-                </option>
-                <option value="trailer">
-                  Trailer
-                </option>
-              </select>
-            </template>
-          </UiField>
-          <UiField
-            label="Pinned item"
-            :hint="pinnedHint"
-            :error="errors.pinnedId"
-          >
-            <template #default="{ id, describedby }">
-              <select
-                :id="id"
-                v-model="form.pinnedId"
-                class="input"
-                :aria-describedby="describedby"
-                data-test="pinned-id"
-              >
-                <option value="">
-                  — select —
-                </option>
                 <option
-                  v-for="c in pinnedChoices"
-                  :key="c.id"
-                  :value="c.id"
+                  v-for="r in ROTATIONS"
+                  :key="r.value"
+                  :value="r.value"
                 >
-                  {{ c.label }}
+                  {{ r.label }}
                 </option>
               </select>
             </template>
           </UiField>
-        </template>
-      </section>
+          <UiField
+            label="Default content mode"
+            hint="What new frames show when they cycle content."
+          >
+            <template #default="{ id, describedby }">
+              <select
+                :id="id"
+                v-model="form.contentMode"
+                class="input"
+                :aria-describedby="describedby"
+                data-test="content-mode"
+              >
+                <option value="pool">
+                  Pool — cycle through all active content
+                </option>
+                <option value="pinned">
+                  Pinned — show one specific item
+                </option>
+              </select>
+            </template>
+          </UiField>
+          <template v-if="form.contentMode === 'pinned'">
+            <UiField
+              label="Pinned type"
+              :error="errors.pinnedType"
+            >
+              <template #default="{ id, describedby }">
+                <select
+                  :id="id"
+                  v-model="form.pinnedType"
+                  class="input"
+                  :aria-describedby="describedby"
+                  data-test="pinned-type"
+                  @change="onPinnedTypeChange"
+                >
+                  <option value="">
+                    — choose —
+                  </option>
+                  <option value="poster">
+                    Poster
+                  </option>
+                  <option value="trailer">
+                    Trailer
+                  </option>
+                </select>
+              </template>
+            </UiField>
+            <UiField
+              label="Pinned item"
+              :hint="pinnedHint"
+              :error="errors.pinnedId"
+            >
+              <template #default="{ id, describedby }">
+                <select
+                  :id="id"
+                  v-model="form.pinnedId"
+                  class="input"
+                  :aria-describedby="describedby"
+                  data-test="pinned-id"
+                >
+                  <option value="">
+                    — select —
+                  </option>
+                  <option
+                    v-for="c in pinnedChoices"
+                    :key="c.id"
+                    :value="c.id"
+                  >
+                    {{ c.label }}
+                  </option>
+                </select>
+              </template>
+            </UiField>
+          </template>
+        </section>
 
-      <!-- Not new-frame defaults: the server reads these each time it serves a
+        <!-- Not new-frame defaults: the server reads these each time it serves a
            poster that has no text of its own, so editing one changes what
            existing frames show on their next cycle. -->
-      <section
-        class="card"
-        aria-labelledby="poster-text"
-      >
-        <h2 id="poster-text">
-          Default poster text
-        </h2>
-        <p class="muted section-note">
-          Used on every frame when a poster has no text of its own.
-        </p>
-        <UiField
-          v-model="form.titleAbove"
-          label="Single title above poster"
-          hint="Shown above the poster when the cycling list below is blank. Leave both blank to hide the banner."
-          maxlength="255"
-          :error="errors.titleAbove"
-          data-test="title-above-single"
-        />
-        <UiField
-          label="Text above poster"
-          hint="One option per line; several lines are cycled randomly. Shown in the banner above the image. When the list is blank, the single title above poster is used instead."
-          :error="errors.titleAboveOptions"
+        <section
+          v-show="section === 'content'"
+          class="card"
+          aria-labelledby="poster-text"
         >
-          <template #default="{ id, describedby }">
-            <textarea
-              :id="id"
-              v-model="form.titleAboveOptions"
-              class="input"
-              :aria-describedby="describedby"
-              rows="5"
-              placeholder="Now Playing&#10;Coming Soon"
-              data-test="title-above"
-            />
-          </template>
-        </UiField>
-        <UiField
-          v-model="form.titleBelow"
-          label="Single title below poster"
-          hint="Shown below the poster when the cycling list below is blank. Leave both blank to hide the banner."
-          maxlength="255"
-          :error="errors.titleBelow"
-          data-test="title-below-single"
-        />
-        <UiField
-          label="Text below poster"
-          hint="One option per line; several lines are cycled randomly. Shown in the banner below the image. When the list is blank, the single title below poster is used instead."
-          :error="errors.titleBelowOptions"
-        >
-          <template #default="{ id, describedby }">
-            <textarea
-              :id="id"
-              v-model="form.titleBelowOptions"
-              class="input"
-              :aria-describedby="describedby"
-              rows="4"
-              placeholder="e.g. Cinema Classics"
-              data-test="title-below"
-            />
-          </template>
-        </UiField>
-      </section>
-
-      <section
-        class="card"
-        aria-labelledby="pool"
-      >
-        <h2 id="pool">
-          Content pool
-        </h2>
-        <p class="muted section-note">
-          How content is selected in pool mode.
-        </p>
-        <fieldset class="radios">
-          <legend>Pool order</legend>
-          <label>
-            <input
-              v-model="form.poolOrder"
-              type="radio"
-              value="random"
-              data-test="pool-random"
-            >
-            <span>
-              <strong>Random</strong>
-              <span class="muted radio-note">Pick a random item each cycle.</span>
-            </span>
-          </label>
-          <label>
-            <input
-              v-model="form.poolOrder"
-              type="radio"
-              value="sequential"
-              data-test="pool-sequential"
-            >
-            <span>
-              <strong>Sequential</strong>
-              <span class="muted radio-note">Cycle through all items in order, then repeat.</span>
-            </span>
-          </label>
-        </fieldset>
-        <UiToggle
-          v-model="form.customWeight"
-          label="Custom trailer frequency"
-          data-test="custom-weight"
-        />
-        <UiField
-          v-if="form.customWeight"
-          v-model="form.weight"
-          label="Trailer mix"
-          type="number"
-          hint="0 = never show trailers · 100 = only trailers · 30 = about one item in three, whatever the library holds."
-          :error="errors.weight"
-          data-test="weight"
-        />
-        <p
-          v-else
-          class="muted"
-        >
-          Trailers appear proportionally to their count in the library.
-        </p>
-      </section>
-
-      <section
-        class="card"
-        aria-labelledby="system"
-      >
-        <h2 id="system">
-          System
-        </h2>
-        <p class="muted section-note">
-          Dashboard and maintenance.
-        </p>
-        <UiField
-          v-model="form.refresh"
-          label="Dashboard auto-refresh"
-          type="number"
-          hint="Seconds between dashboard reloads, 5 to 3600."
-          :error="errors.refresh"
-          data-test="refresh"
-        />
-        <UiField
-          v-model="form.retention"
-          label="Activity log retention"
-          type="number"
-          hint="Days to keep the frame activity log, 1 to 3650. Leave blank to keep forever."
-          :error="errors.retention"
-          data-test="retention"
-        />
-      </section>
-
-      <section
-        class="card"
-        aria-labelledby="now-playing"
-      >
-        <h2 id="now-playing">
-          Now Playing
-        </h2>
-        <p class="muted section-note">
-          Lets Home Assistant push album art to every frame that has “Show Now Playing album art” switched on, from the Frames page.
-        </p>
-        <UiField
-          label="Webhook URL"
-          hint="POST the media player state and album art here."
-        >
-          <template #default="{ id, describedby }">
-            <input
-              :id="id"
-              class="input mono"
-              :value="webhookUrl"
-              :aria-describedby="describedby"
-              readonly
-              data-test="webhook-url"
-            >
-          </template>
-        </UiField>
-        <div class="token-row">
-          <div>
-            <p
-              class="token-status"
-              data-test="token-status"
-            >
-              <template v-if="tokenSet">
-                A token is set. Generate a new one if you no longer have it.
-              </template>
-              <template v-else>
-                No token yet. Generate one to enable the webhook.
-              </template>
-            </p>
-            <p class="muted section-note">
-              Shown once, at generation, and never again. Generating a new one immediately stops the old one working.
-            </p>
+          <h2 id="poster-text">
+            Default poster text
+          </h2>
+          <p class="muted section-note">
+            Used on every frame when a poster has no text of its own.
+          </p>
+          <div class="pair">
+            <div>
+              <UiField
+                v-model="form.titleAbove"
+                label="Single title above poster"
+                hint="Shown above the poster when the cycling list below is blank. Leave both blank to hide the banner."
+                maxlength="255"
+                :error="errors.titleAbove"
+                data-test="title-above-single"
+              />
+              <UiField
+                label="Text above poster"
+                hint="One option per line; several lines are cycled randomly. Shown in the banner above the image. When the list is blank, the single title above poster is used instead."
+                :error="errors.titleAboveOptions"
+              >
+                <template #default="{ id, describedby }">
+                  <textarea
+                    :id="id"
+                    v-model="form.titleAboveOptions"
+                    class="input"
+                    :aria-describedby="describedby"
+                    rows="5"
+                    placeholder="Now Playing&#10;Coming Soon"
+                    data-test="title-above"
+                  />
+                </template>
+              </UiField>
+            </div>
+            <div>
+              <UiField
+                v-model="form.titleBelow"
+                label="Single title below poster"
+                hint="Shown below the poster when the cycling list below is blank. Leave both blank to hide the banner."
+                maxlength="255"
+                :error="errors.titleBelow"
+                data-test="title-below-single"
+              />
+              <UiField
+                label="Text below poster"
+                hint="One option per line; several lines are cycled randomly. Shown in the banner below the image. When the list is blank, the single title below poster is used instead."
+                :error="errors.titleBelowOptions"
+              >
+                <template #default="{ id, describedby }">
+                  <textarea
+                    :id="id"
+                    v-model="form.titleBelowOptions"
+                    class="input"
+                    :aria-describedby="describedby"
+                    rows="5"
+                    placeholder="e.g. Cinema Classics"
+                    data-test="title-below"
+                  />
+                </template>
+              </UiField>
+            </div>
           </div>
-          <UiButton
-            variant="danger"
-            data-test="regenerate-token"
-            @click="regenerateToken"
-          >
-            Regenerate token
-          </UiButton>
-        </div>
-        <UiField
-          v-model="form.stale"
-          label="Stale playback timeout"
-          type="number"
-          hint="Seconds of no updates before a frame goes back to its normal rotation, 10 to 3600. The backstop for Home Assistant going away mid-track; a normal stop reverts at once."
-          :error="errors.stale"
-          data-test="stale"
-        />
-      </section>
+        </section>
 
-      <section
-        class="card"
-        aria-labelledby="api-tokens"
-      >
-        <h2 id="api-tokens">
-          API tokens
-        </h2>
-        <p class="muted section-note">
-          For scripts and the Home Assistant integration, which uses one: send it as “Authorization: Bearer &lt;your-token&gt;”. Only the hash is stored, and the token is shown once, at creation.
-        </p>
-        <p
-          v-if="tokensError"
-          class="alert"
-          role="alert"
+        <section
+          v-show="section === 'content'"
+          class="card"
+          aria-labelledby="pool"
         >
-          Couldn't load tokens: {{ tokensError }}
-        </p>
-        <ul
-          v-else-if="tokens?.length"
-          class="token-list"
-          data-test="token-list"
-        >
-          <li
-            v-for="t in tokens"
-            :key="t.id"
-            data-test="token-row"
+          <h2 id="pool">
+            Content pool
+          </h2>
+          <p class="muted section-note">
+            How content is selected in pool mode.
+          </p>
+          <fieldset class="radios">
+            <legend>Pool order</legend>
+            <label>
+              <input
+                v-model="form.poolOrder"
+                type="radio"
+                value="random"
+                data-test="pool-random"
+              >
+              <span>
+                <strong>Random</strong>
+                <span class="muted radio-note">Pick a random item each cycle.</span>
+              </span>
+            </label>
+            <label>
+              <input
+                v-model="form.poolOrder"
+                type="radio"
+                value="sequential"
+                data-test="pool-sequential"
+              >
+              <span>
+                <strong>Sequential</strong>
+                <span class="muted radio-note">Cycle through all items in order, then repeat.</span>
+              </span>
+            </label>
+          </fieldset>
+          <UiToggle
+            v-model="form.customWeight"
+            label="Custom trailer frequency"
+            data-test="custom-weight"
+          />
+          <UiField
+            v-if="form.customWeight"
+            v-model="form.weight"
+            label="Trailer mix"
+            type="number"
+            hint="0 = never show trailers · 100 = only trailers · 30 = about one item in three, whatever the library holds."
+            :error="errors.weight"
+            data-test="weight"
+          />
+          <p
+            v-else
+            class="muted"
           >
-            <span class="token-name">{{ t.name }}</span>
-            <code class="mono">{{ t.prefix }}…</code>
-            <span class="muted">created {{ new Date(t.created_at).toLocaleDateString() }}</span>
-            <span
-              class="muted"
-              data-test="token-last-used"
-            >{{ t.last_used_at ? `last used ${timeSince(t.last_used_at, Date.now())}` : 'never used' }}</span>
+            Trailers appear proportionally to their count in the library.
+          </p>
+        </section>
+
+        <section
+          v-show="section === 'system'"
+          class="card"
+          aria-labelledby="system"
+        >
+          <h2 id="system">
+            System
+          </h2>
+          <p class="muted section-note">
+            Dashboard and maintenance.
+          </p>
+          <UiField
+            v-model="form.refresh"
+            label="Dashboard auto-refresh"
+            type="number"
+            hint="Seconds between dashboard reloads, 5 to 3600."
+            :error="errors.refresh"
+            data-test="refresh"
+          />
+          <UiField
+            v-model="form.retention"
+            label="Activity log retention"
+            type="number"
+            hint="Days to keep the frame activity log, 1 to 3650. Leave blank to keep forever."
+            :error="errors.retention"
+            data-test="retention"
+          />
+        </section>
+
+        <section
+          v-show="section === 'now-playing'"
+          class="card"
+          aria-labelledby="now-playing"
+        >
+          <h2 id="now-playing">
+            Now Playing
+          </h2>
+          <p class="muted section-note">
+            Lets Home Assistant push album art to every frame that has “Show Now Playing album art” switched on, from the Frames page.
+          </p>
+          <UiField
+            label="Webhook URL"
+            hint="POST the media player state and album art here."
+          >
+            <template #default="{ id, describedby }">
+              <input
+                :id="id"
+                class="input mono"
+                :value="webhookUrl"
+                :aria-describedby="describedby"
+                readonly
+                data-test="webhook-url"
+              >
+            </template>
+          </UiField>
+          <div class="token-row">
+            <div>
+              <p
+                class="token-status"
+                data-test="token-status"
+              >
+                <template v-if="tokenSet">
+                  A token is set. Generate a new one if you no longer have it.
+                </template>
+                <template v-else>
+                  No token yet. Generate one to enable the webhook.
+                </template>
+              </p>
+              <p class="muted section-note">
+                Shown once, at generation, and never again. Generating a new one immediately stops the old one working.
+              </p>
+            </div>
             <UiButton
               variant="danger"
-              :aria-label="`Revoke ${t.name}`"
-              data-test="revoke-token"
-              @click="revokeToken(t)"
+              data-test="regenerate-token"
+              @click="regenerateToken"
             >
-              Revoke
+              Regenerate token
             </UiButton>
-          </li>
-        </ul>
-        <p
-          v-else-if="tokens"
-          class="muted"
-        >
-          No tokens yet.
-        </p>
-        <div class="token-create">
+          </div>
           <UiField
-            v-model="tokenName"
-            label="Name"
-            placeholder="e.g. Home Assistant"
-            maxlength="64"
-            :error="tokenNameError"
-            data-test="token-name"
-            @keydown.enter.prevent="createToken"
+            v-model="form.stale"
+            label="Stale playback timeout"
+            type="number"
+            hint="Seconds of no updates before a frame goes back to its normal rotation, 10 to 3600. The backstop for Home Assistant going away mid-track; a normal stop reverts at once."
+            :error="errors.stale"
+            data-test="stale"
           />
-          <UiButton
-            variant="primary"
-            :busy="creating"
-            data-test="create-token"
-            @click="createToken"
-          >
-            Create token
-          </UiButton>
-        </div>
-      </section>
+        </section>
 
-      <section
-        class="card"
-        aria-labelledby="account"
-      >
-        <h2 id="account">
-          Account
-        </h2>
-        <p class="muted section-note">
-          Changing the password ends every other session.
-        </p>
-        <UiButton
-          data-test="open-password"
-          @click="passwordOpen = true"
+        <section
+          v-show="section === 'api-tokens'"
+          class="card"
+          aria-labelledby="api-tokens"
         >
-          Change password
-        </UiButton>
-      </section>
-    </div>
+          <h2 id="api-tokens">
+            API tokens
+          </h2>
+          <p class="muted section-note">
+            For scripts and the Home Assistant integration, which uses one: send it as “Authorization: Bearer &lt;your-token&gt;”. Only the hash is stored, and the token is shown once, at creation.
+          </p>
+          <p
+            v-if="tokensError"
+            class="alert"
+            role="alert"
+          >
+            Couldn't load tokens: {{ tokensError }}
+          </p>
+          <ul
+            v-else-if="tokens?.length"
+            class="token-list"
+            data-test="token-list"
+          >
+            <li
+              v-for="t in tokens"
+              :key="t.id"
+              data-test="token-row"
+            >
+              <span class="token-name">{{ t.name }}</span>
+              <code class="mono">{{ t.prefix }}…</code>
+              <span class="muted">created {{ new Date(t.created_at).toLocaleDateString() }}</span>
+              <span
+                class="muted"
+                data-test="token-last-used"
+              >{{ t.last_used_at ? `last used ${timeSince(t.last_used_at, Date.now())}` : 'never used' }}</span>
+              <UiButton
+                variant="danger"
+                :aria-label="`Revoke ${t.name}`"
+                data-test="revoke-token"
+                @click="revokeToken(t)"
+              >
+                Revoke
+              </UiButton>
+            </li>
+          </ul>
+          <p
+            v-else-if="tokens"
+            class="muted"
+          >
+            No tokens yet.
+          </p>
+          <div class="token-create">
+            <UiField
+              v-model="tokenName"
+              label="Name"
+              placeholder="e.g. Home Assistant"
+              maxlength="64"
+              :error="tokenNameError"
+              data-test="token-name"
+              @keydown.enter.prevent="createToken"
+            />
+            <UiButton
+              variant="primary"
+              :busy="creating"
+              data-test="create-token"
+              @click="createToken"
+            >
+              Create token
+            </UiButton>
+          </div>
+        </section>
 
-    <div class="actions save-bar">
-      <UiButton
-        variant="secondary"
-        data-test="reset"
-        @click.prevent="load"
+        <section
+          v-show="section === 'system'"
+          class="card"
+          aria-labelledby="account"
+        >
+          <h2 id="account">
+            Account
+          </h2>
+          <p class="muted section-note">
+            Changing the password ends every other session.
+          </p>
+          <UiButton
+            data-test="open-password"
+            @click="passwordOpen = true"
+          >
+            Change password
+          </UiButton>
+        </section>
+      </div>
+
+      <!-- One form, so one save for all sections. API tokens are saved as they are made. -->
+      <div
+        v-show="dirty || section !== 'api-tokens'"
+        class="actions save-bar"
       >
-        Reset
-      </UiButton>
-      <UiButton
-        type="submit"
-        variant="primary"
-        :busy="saving"
-        data-test="save"
-      >
-        Save settings
-      </UiButton>
-    </div>
-  </form>
+        <span
+          v-if="dirty"
+          class="unsaved"
+          data-test="unsaved"
+        >Unsaved changes</span>
+        <UiButton
+          variant="secondary"
+          data-test="reset"
+          @click.prevent="load"
+        >
+          Reset
+        </UiButton>
+        <UiButton
+          type="submit"
+          variant="primary"
+          :busy="saving"
+          data-test="save"
+        >
+          Save settings
+        </UiButton>
+      </div>
+    </form>
+  </div>
 
   <ChangePasswordDialog
     :open="passwordOpen"
@@ -831,11 +911,61 @@ const passwordOpen = ref(false);
   margin-bottom: 1.25rem;
 }
 
-.cards {
+.layout {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(26rem, 100%), 1fr));
-  gap: 1rem;
+  grid-template-columns: 12rem minmax(0, 46rem);
+  gap: 1.5rem;
   align-items: start;
+}
+
+.sections {
+  position: sticky;
+  top: 5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.sections a {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: 0 0.75rem;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  font-size: 0.92rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sections a:hover {
+  color: var(--text);
+}
+
+.sections a.current {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.invalid {
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: 0 1.25rem;
 }
 
 .card {
@@ -942,7 +1072,32 @@ const passwordOpen = ref(false);
 }
 
 .save-bar {
-  margin-top: 1.25rem;
+  position: sticky;
+  bottom: var(--tabbar-height);
+  align-items: center;
+  margin-top: 0.5rem;
+  padding: 0.75rem 0;
+  background: var(--bg);
+}
+
+.unsaved {
+  margin-right: auto;
+  color: var(--warn);
+  font-size: 0.88rem;
+}
+
+/* Phone: the sections in a row above the form, which scrolls sideways. */
+@media (max-width: 52rem) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .sections {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+  }
 }
 
 .secret p {

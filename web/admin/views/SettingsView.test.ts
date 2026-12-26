@@ -53,14 +53,14 @@ const TOKENS: ApiToken[] = [
 let wrapper: VueWrapper;
 let router: Router;
 
-async function open(over: Record<string, Handler> = {}, current: Settings = settings()) {
+async function open(over: Record<string, Handler> = {}, current: Settings = settings(), hash = '') {
   const calls = serve({
     'GET /auth/session': () => json(SIGNED_IN),
     'GET /settings': () => json(current),
     'GET /api-tokens': () => json(TOKENS),
     ...over,
   });
-  const app = await mountApp('/settings');
+  const app = await mountApp(`/settings${hash}`);
   wrapper = app.wrapper;
   router = app.router;
   return calls;
@@ -213,6 +213,44 @@ describe('settings page', () => {
     await flushPromises();
     expect(wrapper.text()).toContain('between 1 and 3650');
     expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('shows one section at a time, and the one in the address first', async () => {
+    const visible = () =>
+      wrapper.findAll('section').filter((s) => s.isVisible()).map((s) => s.attributes('aria-labelledby'));
+    await open({}, settings(), '#api-tokens');
+    expect(visible()).toEqual(['api-tokens']);
+    expect(wrapper.get('[data-test="save"]').isVisible()).toBe(false);
+    await wrapper.get('[data-test="section-content"]').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.hash).toBe('#content');
+    expect(visible()).toEqual(['poster-text', 'pool']);
+    expect(wrapper.get('[data-test="save"]').isVisible()).toBe(true);
+    expect(wrapper.get('[aria-current="page"][data-test^="section-"]').text()).toBe('Content');
+  });
+
+  it('keeps an edit across sections without asking, and offers to save it everywhere', async () => {
+    const asked = vi.fn(() => true);
+    vi.stubGlobal('confirm', asked);
+    await open();
+    expect(wrapper.find('[data-test="unsaved"]').exists()).toBe(false);
+    await wrapper.get('[data-test="interval"]').setValue('600');
+    await wrapper.get('[data-test="section-api-tokens"]').trigger('click');
+    await flushPromises();
+    expect(asked).not.toHaveBeenCalled();
+    expect(value('[data-test="interval"]')).toBe('600');
+    expect(wrapper.get('[data-test="unsaved"]').isVisible()).toBe(true);
+    expect(wrapper.get('[data-test="save"]').isVisible()).toBe(true);
+  });
+
+  it('goes to the section with the error when a save is refused', async () => {
+    await open();
+    await wrapper.get('[data-test="stale"]').setValue('5');
+    await wrapper.get('[data-test="save"]').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.hash).toBe('#now-playing');
+    expect(wrapper.get('[data-test="stale"]').isVisible()).toBe(true);
+    expect(wrapper.get('[data-test="section-now-playing"]').text()).toContain('has an error');
   });
 
   it('saves only what changed, and refreshes from the answer', async () => {

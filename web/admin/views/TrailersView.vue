@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Clapperboard, Pencil, Plus, RotateCw, Trash2 } from '@lucide/vue';
+import { Clapperboard, Pencil, Play, Plus, RotateCw, Trash2 } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
+import PreviewDialog from '../components/PreviewDialog.vue';
 import ThumbImage from '../components/ThumbImage.vue';
 import UiBadge from '../components/ui/UiBadge.vue';
 import UiButton from '../components/ui/UiButton.vue';
@@ -10,6 +11,7 @@ import UiField from '../components/ui/UiField.vue';
 import UiToggle from '../components/ui/UiToggle.vue';
 import type { Trailer, TrailerCacheStatus } from '../api/types';
 import { useInlineEdit } from '../inlineEdit';
+import { trailerPreview, type PreviewItem } from '../preview';
 import { useConfirmStore } from '../stores/confirm';
 import { useToastStore } from '../stores/toasts';
 import { useTrailersStore } from '../stores/trailers';
@@ -57,6 +59,10 @@ function cacheBadge(status: TrailerCacheStatus | null): { tone: 'ok' | 'warn' | 
 function thumbLink(t: Trailer): string {
   return `https://youtu.be/${t.youtube_id}`;
 }
+
+// ── Preview ────────────────────────────────────────────────────────────────
+
+const preview = ref<PreviewItem | null>(null);
 
 // ── Active toggle (controlled, like the posters page) ─────────────────────
 
@@ -321,18 +327,31 @@ async function removeTrailer(t: Trailer) {
         class="card row"
         data-test="trailer-row"
       >
-        <ThumbImage
-          :key="t.thumb_url"
-          :src="t.thumb_url"
-          class="thumb"
+        <button
+          type="button"
+          class="thumb-open"
+          title="Play"
+          :aria-label="`Play ${t.title}`"
+          data-test="play"
+          @click="preview = trailerPreview(t)"
         >
-          <span
-            class="thumb thumb-fallback"
-            aria-hidden="true"
+          <ThumbImage
+            :key="t.thumb_url"
+            :src="t.thumb_url"
+            class="thumb"
           >
-            <Clapperboard :size="20" />
-          </span>
-        </ThumbImage>
+            <span
+              class="thumb thumb-fallback"
+              aria-hidden="true"
+            >
+              <Clapperboard :size="20" />
+            </span>
+          </ThumbImage>
+          <span
+            class="play-sign"
+            aria-hidden="true"
+          ><Play :size="18" /></span>
+        </button>
         <div class="what">
           <form
             v-if="editingId === t.id"
@@ -447,6 +466,11 @@ async function removeTrailer(t: Trailer) {
       </li>
     </ul>
   </template>
+
+  <PreviewDialog
+    :item="preview"
+    @close="preview = null"
+  />
 </template>
 
 <style scoped>
@@ -534,7 +558,35 @@ async function removeTrailer(t: Trailer) {
   padding: 0.75rem 1rem;
 }
 
+.thumb-open {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  cursor: pointer;
+}
+
+.play-sign {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  margin: auto;
+  place-items: center;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 65%);
+  color: #fff;
+}
+
+.thumb-open:hover .play-sign {
+  background: var(--accent-strong);
+}
+
 .thumb {
+  display: block;
   flex: none;
   width: 6.5rem;
   height: 4rem;
