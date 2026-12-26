@@ -588,10 +588,9 @@ async fn settings_changed_while_the_token_request_is_under_way(settings_change: 
         rig.configure(settings_change).await;
         rig.provider.release_token();
     };
-    let (r, ()) = tokio::time::timeout(
-        Duration::from_secs(20),
-        async { tokio::join!(callback, change) },
-    )
+    let (r, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(callback, change)
+    })
     .await
     .expect("the token endpoint was never asked");
     assert_refused(&r, "denied");
