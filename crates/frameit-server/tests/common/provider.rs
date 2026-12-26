@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::{
@@ -67,6 +67,12 @@ struct Shared {
     behaviour: Mutex<Behaviour>,
     grants: Mutex<HashMap<String, Grant>>,
     requests: AtomicUsize,
+    /// Requests to the route a 307 from the token endpoint points at.
+    redirect_hits: AtomicUsize,
+    /// While held, the token endpoint waits for `release_token`.
+    token_held: AtomicBool,
+    token_entered: tokio::sync::Notify,
+    token_release: tokio::sync::Notify,
 }
 
 pub struct Provider {
@@ -155,11 +161,17 @@ impl Provider {
             }),
             grants: Mutex::default(),
             requests: AtomicUsize::new(0),
+            redirect_hits: AtomicUsize::new(0),
+            token_held: AtomicBool::new(false),
+            token_entered: tokio::sync::Notify::new(),
+            token_release: tokio::sync::Notify::new(),
         });
         let app = Router::new()
             .route("/realm/.well-known/openid-configuration", get(discovery))
             .route("/realm/keys", get(keys))
             .route("/realm/token", post(token))
+            .route("/realm/token-redirect", post(token_redirect))
+            .route("/realm/token-target", post(token_target))
             .route("/realm/me", get(userinfo))
             .with_state(shared.clone());
         tokio::spawn(async move { axum::serve(Tls { tcp, acceptor }, app).await.unwrap() });
@@ -181,6 +193,28 @@ impl Provider {
     /// How many requests it has had, of any kind.
     pub fn requests(&self) -> usize {
         self.shared.requests.load(Ordering::SeqCst)
+    }
+
+    /// How many requests the redirect's target has had.
+    pub fn redirect_hits(&self) -> usize {
+        self.shared.redirect_hits.load(Ordering::SeqCst)
+    }
+
+    /// Holds the token endpoint until [`release_token`](Self::release_token).
+    pub fn hold_token(&self) {
+        self.shared.token_held.store(true, Ordering::SeqCst);
+    }
+
+    /// Waits until a held token request has arrived at the endpoint.
+    pub async fn wait_for_token(&self) {
+        self.shared.token_entered.notified().await;
+    }
+
+    pub fn release_token(&self) {
+        self.shared.token_held.store(false, Ordering::SeqCst);
+        // `notify_one` keeps a permit, so a release before the handler
+        // waits for it is not lost.
+        self.shared.token_release.notify_one();
     }
 
     /// Somebody signs in at the page FrameIT sent the browser to (`params` is that
@@ -243,6 +277,10 @@ async fn token(
     Form(form): Form<HashMap<String, String>>,
 ) -> Answer {
     arrived(&s)?;
+    if s.token_held.load(Ordering::SeqCst) {
+        s.token_entered.notify_one();
+        s.token_release.notified().await;
+    }
     // The description repeats what it was sent, as a careless provider might.
     let refuse = |error: &str| {
         let body = json!({ "error": error, "error_description": format!("got {form:?}") });
@@ -290,6 +328,23 @@ async fn token(
     Ok(Json(
         json!({ "id_token": id_token, "access_token": ACCESS_TOKEN, "token_type": "Bearer" }),
     ))
+}
+
+/// Answers a token request with a 307 to [`token_target`]. A client that
+/// follows it resends the request, client secret and all, to another address.
+async fn token_redirect(State(s): State<Arc<Shared>>) -> Response {
+    let _ = arrived(&s); // Count it; a down provider still redirects here.
+    let location = format!("{}/token-target", s.issuer);
+    Response::builder()
+        .status(StatusCode::TEMPORARY_REDIRECT)
+        .header(header::LOCATION, location)
+        .body(axum::body::Body::empty())
+        .unwrap()
+}
+
+async fn token_target(State(s): State<Arc<Shared>>) -> Response {
+    s.redirect_hits.fetch_add(1, Ordering::SeqCst);
+    Json(json!({})).into_response()
 }
 
 async fn userinfo(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Answer {

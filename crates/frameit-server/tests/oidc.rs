@@ -413,6 +413,22 @@ async fn a_provider_that_promises_iss_has_to_send_it() {
 }
 
 #[tokio::test]
+async fn a_token_endpoint_redirect_is_not_followed() {
+    let rig = Rig::new(by_sub()).await;
+    let endpoint = format!("{}/token-redirect", rig.provider.issuer());
+    rig.provider.set(|b| {
+        b.discovery = json!({
+            "token_endpoint": endpoint,
+            "token_endpoint_auth_methods_supported": ["client_secret_post"],
+        });
+    });
+    rig.refused("failed").await;
+    // Following the 307 would resend the request, secret and all, to
+    // `token-target`; the client must not ask it at all.
+    assert_eq!(rig.provider.redirect_hits(), 0);
+}
+
+#[tokio::test]
 async fn a_public_client_sends_no_secret() {
     let rig = Rig::new(json!({ "oidc_allowed_users": "user-1", "oidc_client_secret": "" })).await;
     rig.provider.set(|b| b.public_client = true);
@@ -549,6 +565,26 @@ async fn a_sign_in_that_is_under_way_ends_with_the_settings_it_started_with() {
     let answer = rig.answer(&query);
     rig.configure(json!({ "oidc_client_id": "another" })).await;
     assert_refused(&b.come_back(&answer).await, "expired");
+}
+
+#[tokio::test]
+async fn a_client_id_changed_while_the_token_request_is_under_way_refuses() {
+    let rig = Rig::new(by_sub()).await;
+    let mut b = rig.browser();
+    let query = b.start("/").await;
+    let answer = rig.answer(&query);
+    rig.provider.hold_token();
+    let callback = b.come_back(&answer);
+    let change = async {
+        rig.provider.wait_for_token().await;
+        // The user is still on the list; only the client ID changed, and
+        // the callback's own check already ran with the old settings.
+        rig.configure(json!({ "oidc_client_id": "another" })).await;
+        rig.provider.release_token();
+    };
+    let (r, ()) = tokio::join!(callback, change);
+    assert_refused(&r, "denied");
+    assert_eq!(rig.server.count("SELECT COUNT(*) FROM oidc_session").await, 0);
 }
 
 #[tokio::test]
@@ -716,6 +752,29 @@ async fn the_client_secret_is_encrypted_and_never_answered() {
         .await;
     assert_eq!(r.json()["oidc_client_secret_set"], false);
     assert_eq!(stored().await, None);
+}
+
+#[tokio::test]
+async fn a_discovery_answer_larger_than_1_mib_is_refused() {
+    let rig = Rig::off().await;
+    let (mut admin, _) = rig.server.login(PASSWORD).await;
+    rig.provider.set(|b| {
+        b.discovery = json!({ "padding": "x".repeat(1024 * 1024 + 1) });
+    });
+    let r = admin
+        .post_json(
+            "/api/settings/oidc-test",
+            &json!({ "issuer": rig.provider.issuer() }),
+        )
+        .await
+        .json();
+    assert_eq!(r["ok"], false);
+    assert!(
+        r["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("larger than 1 MiB")),
+        "{r}"
+    );
 }
 
 /// Or an API token would be enough to have the secret sent somewhere else.
