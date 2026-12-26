@@ -1,6 +1,6 @@
 """Collect ffmpeg and its shared libraries for another architecture.
 
-Dockerfile.v2's media stage runs this when the image's architecture isn't the
+Dockerfile's media stage runs this when the image's architecture isn't the
 build host's. `ldd` can't be used there: it runs the binary. This reads the same
 answer out of the ELF headers with readelf, which handles any architecture.
 

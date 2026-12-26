@@ -1,8 +1,8 @@
-# FrameIT v2: the Pi installer (crates/frameit-server/src/install.sh). Runs on
+# The Pi installer (crates/frameit-server/src/install.sh). Its test runs on
 # main, and on branches whose diff against main touches the installer or
 # anything it runs against.
 
-.v2_installer_rules:
+.installer_rules:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_BRANCH
@@ -17,8 +17,8 @@
           - ci/rust.yml
         compare_to: refs/heads/main
 
+# No rules: it runs on every branch, so a docs-only one has a pipeline too.
 installer:shellcheck:
-  extends: .v2_installer_rules
   stage: lint
   image: debian:trixie-slim
   tags: [saas-linux-small-amd64]
@@ -35,9 +35,9 @@ installer:shellcheck:
 # The container is thrown away with the job, so the test may replace its
 # apt-get and systemctl.
 installer:test:
-  extends: .v2_rust_base
+  extends: .rust_base
   stage: test
-  rules: !reference [.v2_installer_rules, rules]
+  rules: !reference [.installer_rules, rules]
   script:
     - cargo build --locked -p frameit-server -p frameit-agent
     - bash ci/installer_test.sh target/debug

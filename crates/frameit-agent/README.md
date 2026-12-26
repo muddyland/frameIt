@@ -10,7 +10,7 @@ server.
 
 ## Build
 
-`Dockerfile.v2` cross-compiles it for `linux/amd64`, `linux/arm64` and
+`Dockerfile` cross-compiles it for `linux/amd64`, `linux/arm64` and
 `linux/arm` (armv7, 32-bit Pi OS) with cargo-zigbuild and bundles all three
 into the server image, which serves them to the installer and to updates.
 Locally:
@@ -79,7 +79,7 @@ is back after a reboot.
 ```sh
 frameit-agent enroll --server https://frames.example --token <64 hex>   # once, from the installer
 frameit-agent run                                                       # the systemd service
-frameit-agent version                                                   # 2.0.0-dev+<sha>
+frameit-agent version                                                   # 2.0.0+<sha>
 ```
 
 `enroll`, `run` and `version` all take `--config-dir DIR` (default

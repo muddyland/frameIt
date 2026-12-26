@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "frameit-agent"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "axum",
  "clap",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "frameit-proto"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "frameit-server"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "argon2",
  "axum",

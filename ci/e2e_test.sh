@@ -1,16 +1,16 @@
 #!/bin/bash
-# End-to-end test of the v2 stack (ci/e2e.yml, job e2e:v2): the pushed image,
+# End-to-end test of the whole stack (ci/e2e.yml, job e2e): the pushed image,
 # the real installer and the real agent on fake Pis (ci/e2e_pi.sh), the kiosk
 # page in Chromium (ci/e2e_kiosk.mjs), and agent.update to a rebuilt binary.
 #
-#   ci/e2e_test.sh <v2 image>
+#   ci/e2e_test.sh <image>
 #
 # Needs a Docker daemon (the job's dind) and the repository checkout for the
 # helper scripts. Containers, the network and the volumes go away at the
 # end; the job's after_script removes whatever survives a failure.
 set -Eeuo pipefail
 
-IMAGE=${1:?usage: ci/e2e_test.sh <v2 image>}
+IMAGE=${1:?usage: ci/e2e_test.sh <image>}
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 NET=e2e-net

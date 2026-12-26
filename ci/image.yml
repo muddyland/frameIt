@@ -1,12 +1,11 @@
-# FrameIT v2: the cross build in Dockerfile.v2 for amd64 and arm64,
-# smoke-tested before it is pushed as $CI_REGISTRY_IMAGE:v2-<ref slug>. The
-# legacy :<branch> image from the `build` job is untouched until cutover (#16).
+# The image: the cross build in Dockerfile for amd64 and arm64, smoke-tested
+# before it is pushed as $CI_REGISTRY_IMAGE:<ref slug>. main pushes :main.
 #
 # Package sources are passed to the build only when the group sets them
 # (CARGO_SPARSE_MIRROR, NPM_CONFIG_REGISTRY, PIP_INDEX_URL); unset, the public
 # registries apply. USE_DHI=true puts the runtime on a Docker Hardened Image.
 
-.v2_image_base:
+.image_base:
   stage: build
   tags: [saas-linux-small-amd64]
   image: docker:29.10.2
@@ -20,16 +19,14 @@
     # Full history: the agent version names the last commit that touched the
     # agent, which a shallow clone may not contain.
     GIT_DEPTH: "0"
-    # v2 runs on Python 3.14 (yt-dlp only); the legacy build keeps 3.12.
-    V2_DHI_PYTHON_TAG: "3.14-debian13"
     PLATFORMS: linux/amd64
   before_script:
     - until docker info >/dev/null 2>&1; do sleep 1; done
     - docker version --format 'client {{.Client.Version}} server {{.Server.Version}}'
     - docker buildx version
 
-# Builds Dockerfile.v2 as $IMAGE, the same way in both jobs below.
-.v2_image_build:
+# Builds $IMAGE, the same way in both jobs below.
+.image_build:
   script:
     - |
       set -eu
@@ -43,7 +40,7 @@
         if [ -n "$val" ]; then set -- "$@" --build-arg "$v=$val"; fi
       done
       if [ "${USE_DHI:-false}" = "true" ]; then
-        dhi="${DHI_PYTHON_IMAGE:-dhi/python}:${V2_DHI_PYTHON_TAG}"
+        dhi="${DHI_PYTHON_IMAGE:-dhi/python}:${DHI_PYTHON_TAG:-3.14-debian13}"
         echo "USE_DHI=true: runtime image on $dhi"
         set -- "$@" --build-arg PYTHON_BUILDER_IMAGE="$dhi-dev" --build-arg PYTHON_RUNTIME_IMAGE="$dhi"
       fi
@@ -53,10 +50,10 @@
       # More than one platform needs the daemon's containerd image store, the
       # default since Docker 29.
       docker buildx build --platform "$PLATFORMS" --provenance=false --sbom=false \
-        -f Dockerfile.v2 "$@" --tag "$IMAGE" .
+        "$@" --tag "$IMAGE" .
 
-build:image:v2:
-  extends: .v2_image_base
+build:image:
+  extends: .image_base
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_BRANCH
@@ -67,8 +64,9 @@ build:image:v2:
           - Cargo.toml
           - Cargo.lock
           - rust-toolchain.toml
-          - Dockerfile.v2
-          - Dockerfile.v2.dockerignore
+          - .gitlab-ci.yml
+          - Dockerfile
+          - .dockerignore
           - ci/cross_libs.py
           - ci/e2e.yml
           - ci/e2e_checks.py
@@ -76,21 +74,21 @@ build:image:v2:
           - ci/e2e_pi.sh
           - ci/e2e_setup.py
           - ci/e2e_test.sh
-          - ci/image-v2.yml
+          - ci/image.yml
           - ci/kiosk-browser.Dockerfile
           - ci/kiosk_seed.py
           - ci/kiosk_smoke.mjs
-          - ci/smoke_v2.py
+          - ci/smoke.py
           - ci/ytdlp-requirements.txt
           - ci/zigbuild-requirements.txt
         compare_to: refs/heads/main
   variables:
-    IMAGE: $CI_REGISTRY_IMAGE:v2-$CI_COMMIT_REF_SLUG
+    IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
     PLATFORMS: linux/amd64,linux/arm64
     # The throwaway container that runs the ARM binaries under qemu-user.
     QEMU_IMAGE: debian:trixie-slim
   script:
-    - !reference [.v2_image_build, script]
+    - !reference [.image_build, script]
 
     # ── Smoke test 1: the server, hardened the way a deployment runs it ──
     - docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL
@@ -107,7 +105,7 @@ build:image:v2:
       # The healthz body, and the embedded web build behind /admin/ and
       # /kiosk/, through the image's own Python (no curl, and no shell on the
       # hardened base).
-      docker exec -e SHA="$CI_COMMIT_SHORT_SHA" smoke python -c "$(cat ci/smoke_v2.py)"
+      docker exec -e SHA="$CI_COMMIT_SHORT_SHA" smoke python -c "$(cat ci/smoke.py)"
       test "$(docker inspect --format '{{.Config.User}}' "$IMAGE")" = "10001:10001"
       docker exec smoke /app/frameit-server version
 
@@ -214,17 +212,17 @@ build:image:v2:
 # the server. Nothing is pushed. Needs a pipeline schedule, and a runner that
 # can reach YouTube.
 server:yt-dlp:
-  extends: .v2_image_base
+  extends: .image_base
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   allow_failure: true
   variables:
-    IMAGE: frameit-v2:yt-dlp
+    IMAGE: frameit:yt-dlp
     # "Sintel" Trailer, Durian Open Movie Project: 52 s, on the Blender
     # Foundation's own channel since May 2010.
     TRAILER_ID: HOfdboHvshg
   script:
-    - !reference [.v2_image_build, script]
+    - !reference [.image_build, script]
     # Hardened as in the smoke test above. The size limit also sets how much
     # free disk the server asks for.
     - docker run -d --name trailer --read-only --tmpfs /tmp --cap-drop ALL

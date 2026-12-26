@@ -1,4 +1,4 @@
-# yt-dlp for the trailer cache, installed into the v2 image by Dockerfile.v2.
+# yt-dlp for the trailer cache, installed into the image by Dockerfile.
 
 # Deliberately unpinned: YouTube changes regularly break older releases, so
 # this one needs to track upstream. The scheduled CI job server:yt-dlp exists
