@@ -242,15 +242,20 @@ EOF
 }
 
 # A fixed-arity wrapper, so sudo can be granted on one known command instead of
-# a wildcard after "nmcli dev wifi connect". The passphrase arrives on stdin so
-# it never appears in the process table.
+# a wildcard after "nmcli dev wifi connect". The passphrase arrives on stdin and
+# goes on to nmcli through a pipe: any local account can read the arguments of
+# every process, so it must not be in those, and there is no file to clean up.
+# Root can still read it, and NetworkManager stores it (0600) once it works.
 install_wifi_helper() {
     step "Installing the WiFi helper..."
     write_file 0755 "$WIFI_HELPER" <<'WIFIEOF'
 #!/bin/bash
 # FrameIT — connect to a wireless network.
 # Usage: frameit-wifi-connect <ssid>   (passphrase read from stdin, may be empty)
+# Never put the passphrase in a command's arguments: everybody can read those.
 set -euo pipefail
+# nmcli replaces what the locale can't show, and SSIDs are compared below.
+export LC_ALL=C.UTF-8
 
 SSID="${1:-}"
 if [[ -z "$SSID" ]]; then
@@ -266,11 +271,151 @@ PSK=""
 if [[ ! -t 0 ]]; then
     IFS= read -r PSK || true
 fi
-
-if [[ -n "$PSK" ]]; then
-    exec nmcli dev wifi connect "$SSID" password "$PSK"
+# A carriage return would start another line in the passwd-file.
+if [[ "$PSK" == *[[:cntrl:]]* ]]; then
+    echo "the passphrase contains a control character" >&2
+    exit 2
 fi
-exec nmcli dev wifi connect "$SSID"
+
+# "nmcli dev wifi connect" takes a passphrase only as an argument, "connection
+# up" also from a file. That needs a profile, and the profile needs to know what
+# the network uses. NetworkManager picks the same way: WPA3 only without WPA2.
+KEY_MGMT=""
+SECRET=psk
+SECRET_FLAGS=psk-flags
+if [[ -n "$PSK" ]]; then
+    hex=$(printf %s "$SSID" | od -An -v -tx1 | tr -d ' \n' | tr a-f A-F)
+    # Scans first if the last scan is old, for 15 s at most.
+    networks=$(nmcli -t -f SSID-HEX,SECURITY,WPA-FLAGS,RSN-FLAGS dev wifi list)
+    while IFS=: read -r ssid security flags; do
+        [[ "$ssid" == "$hex" ]] || continue
+        case " ${flags//:/ } " in
+            *" psk "*) KEY_MGMT=wpa-psk ;;
+            *" sae "*) KEY_MGMT=sae ;;
+            *) if [[ "$security" == WEP ]]; then KEY_MGMT=none SECRET=wep-key0 SECRET_FLAGS=wep-key-flags; fi ;;
+        esac
+        # Not at an open one: with a passphrase, a protected one is meant.
+        [[ -z "$KEY_MGMT" ]] || break
+    done <<<"$networks"
+fi
+if [[ -z "$KEY_MGMT" ]]; then
+    # No passphrase, or no use for one. Also a network that isn't there: nmcli
+    # says so.
+    exec nmcli dev wifi connect "$SSID"
+fi
+
+# The profile this network already has, for the other settings in it.
+KNOWN=""
+while IFS=: read -r uuid type; do
+    [[ "$type" == 802-11-wireless ]] || continue
+    have=$(nmcli -e no -g 802-11-wireless.ssid,802-11-wireless.mode,802-11-wireless-security.key-mgmt \
+        connection show uuid "$uuid") || continue
+    case "$SECRET ${have##*$'\n'}" in
+        "psk wpa-psk" | "psk sae" | "wep-key0 none") ;;
+        *) continue ;;
+    esac
+    if [[ "${have%$'\n'*}" == "$SSID"$'\n'infrastructure ]]; then
+        KNOWN=$uuid
+        break
+    fi
+done < <(nmcli -t -f UUID,TYPE connection show)
+
+# Try the passphrase on a profile that is only in memory: a copy of the known
+# one, or a new one. If it fails, that one goes and the known one still has the
+# passphrase it had, so a typo doesn't cost the frame its network.
+NEW=""
+NMCLI_PID=""
+cleanup() {
+    if [[ -n "$NMCLI_PID" ]]; then kill "$NMCLI_PID" 2>/dev/null || true; fi
+    if [[ -n "$NEW" ]]; then nmcli connection delete uuid "$NEW" &>/dev/null || true; fi
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT HUP
+# Quiet unless it fails: nmcli warns about the two profiles of one name, and the
+# agent reports the first line of stderr.
+change() {
+    local out
+    out=$(nmcli connection modify "$@" 2>&1) || {
+        grep -v '^Warning: ' <<<"$out" >&2 || true
+        exit 1
+    }
+}
+if [[ -n "$KNOWN" ]]; then
+    create=(nmcli connection clone --temporary uuid "$KNOWN" "$SSID")
+else
+    create=(nmcli connection add save no type wifi ifname '*' con-name "$SSID" autoconnect no
+        ssid "$SSID" wifi-sec.key-mgmt "$KEY_MGMT")
+fi
+made=$("${create[@]}" 2>&1) || {
+    echo "$made" >&2
+    exit 1
+}
+# "... (<uuid>) successfully added." or "... cloned as <name> (<uuid>)."
+[[ "$made" =~ .*\(([0-9a-f-]{36})\) ]] || {
+    echo "nmcli did not name the new connection" >&2
+    exit 1
+}
+NEW=${BASH_REMATCH[1]}
+if [[ -n "$KNOWN" ]]; then
+    # NetworkManager only asks for a passphrase it doesn't have, and keeps the
+    # old one when it is set to nothing. "Not saved" (2) does drop it.
+    change --temporary uuid "$NEW" connection.autoconnect no \
+        wifi-sec.key-mgmt "$KEY_MGMT" "wifi-sec.$SECRET_FLAGS" 2
+    change --temporary uuid "$NEW" "wifi-sec.$SECRET_FLAGS" 0
+fi
+
+# nmcli reads backslash escapes in this file and trims spaces.
+escaped=${PSK//\\/\\\\}
+escaped=${escaped// /\\040}
+# In the background, because bash handles a signal only after a foreground
+# command has ended.
+up() { # <uuid> <seconds since the start to be done by>
+    local rc=0 left=$(($2 - SECONDS))
+    # Never 0: nmcli would not wait at all and report success.
+    [[ "$left" -ge 3 ]] || left=3
+    nmcli --wait "$left" connection up uuid "$1" \
+        passwd-file <(printf '802-11-wireless-security.%s:%s\n' "$SECRET" "$escaped") &
+    NMCLI_PID=$!
+    wait "$NMCLI_PID" || rc=$?
+    NMCLI_PID=""
+    return "$rc"
+}
+
+# Stores the passphrase in a saved profile. nmcli's editor takes it on stdin, on
+# a line of its own because it trims the others. It also keeps a history of its
+# input in the home or cache directory, so it gets neither. It always exits with
+# 0, hence the look at the result.
+store_secret() { # <uuid>
+    nmcli connection modify uuid "$1" "wifi-sec.$SECRET_FLAGS" 0 &>/dev/null || return 1
+    printf '%s\n' "nmcli save-confirmation no" \
+        "set 802-11-wireless-security.key-mgmt $KEY_MGMT" \
+        "set 802-11-wireless-security.$SECRET" "$PSK" "save persistent" quit |
+        HOME=/dev/null XDG_CACHE_HOME=/dev/null nmcli connection edit uuid "$1" &>/dev/null || return 1
+    [[ "$(nmcli -s -e no -g "802-11-wireless-security.$SECRET" connection show uuid "$1")" == "$PSK" ]]
+}
+
+# nmcli offers a wrong passphrase until its time is up, and then only mentions
+# the time. One that can't be right is "not provided". The agent shows the first
+# line of this. It gives the helper 45 s.
+exec 3> >(sed -e 's/^Error: Timeout expired.*/Error: could not connect in time. Is the passphrase right?/' \
+    -e 's/^Error: .*Secrets were required, but not provided.*/Error: the passphrase was not accepted/' >&2)
+SED_PID=$!
+rc=0
+up "$NEW" 35 2>&3 3>&- || rc=$?
+exec 3>&-
+wait "$SED_PID" || true
+[[ "$rc" -eq 0 ]] || exit "$rc"
+
+# It works. Update the known profile in place: on Raspberry Pi OS it can belong
+# to netplan, where deleting it takes the copy along.
+if [[ -n "$KNOWN" ]] && store_secret "$KNOWN"; then
+    up "$KNOWN" 42 >/dev/null || rc=$?
+    exit "$rc"
+fi
+# A new network (or a profile that can't be changed, which then stays beside
+# this one). "modify" also writes it to disk, passphrase included.
+change uuid "$NEW" connection.autoconnect yes
+NEW=""
 WIFIEOF
 }
 

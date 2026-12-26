@@ -11,6 +11,15 @@ any more: going back needs that copy.
 - Single sign-on with an OpenID Connect provider, set up under **Settings → Single sign-on** (see [Single sign-on](README.md#single-sign-on) in the README). It is off by default, and nobody gets in until you allow a user or a group. Everybody you allow is an administrator. The password keeps working
 - `SSL_CERT_FILE` names CA certificates to trust besides the public ones, for a provider behind a private CA
 
+### Fixed
+
+- A new passphrase for a Wi-Fi network the Pi already knows now works on Debian 13 (NetworkManager 1.52), which refused it with `key-mgmt: property is missing`
+- A mistyped Wi-Fi passphrase no longer replaces the one the Pi had for that network
+
+### Security
+
+- The Wi-Fi helper on the Pi no longer puts the passphrase in `nmcli`'s arguments, where every local account could read it while the Pi connected. **Operator action:** an agent update doesn't replace the helper. Run the installer again on each Pi, with a token from **Re-enroll this frame**
+
 ## 2.0.0 — Rust server, Vue web app, Rust agent
 
 **Operator action:** upgrading from v1 needs the v2 installer run on every Pi

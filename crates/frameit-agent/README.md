@@ -122,7 +122,10 @@ the list). The sudo rules the installer writes must match them:
   `/etc/frameit-agent/apt.env` and drops the caller's. The sudo rules must never
   keep the caller's value: debconf runs it as code, as root
 - `sudo -n /usr/bin/systemctl restart frameit-ui|frameit-agent`
-- `sudo -n /usr/local/sbin/frameit-wifi-connect <ssid>`, with the passphrase on stdin
+- `sudo -n /usr/local/sbin/frameit-wifi-connect <ssid>`, with the passphrase on
+  stdin. The helper hands it to `nmcli` through a pipe, so it is in no process's
+  arguments. It tries it on a profile in memory first, and saves it only once
+  that has connected
 - without sudo: `/usr/bin/systemctl is-active <unit>`, `/sbin/iwgetid -r`,
   `/usr/bin/nmcli -t ...`, `/usr/bin/xset ...` (`DISPLAY=:0`, the kiosk user's
   `XAUTHORITY`)

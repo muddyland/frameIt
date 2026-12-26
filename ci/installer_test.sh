@@ -105,7 +105,7 @@ wipe() {
 section "Setting up"
 apt-get update -qq >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-    sudo curl ca-certificates binutils >/dev/null 2>&1
+    sudo curl ca-certificates binutils procps >/dev/null 2>&1
 # On a Pi, udev's package has created this one; here apt-get is a stub.
 groupadd -f --system input
 useradd -m pi
@@ -135,9 +135,35 @@ case "\$name" in
         if [[ "\$1" == is-enabled ]]; then [[ -e $T/dhcpcd ]]; exit; fi
         if [[ "\$1" == stop && -e $T/stop-fails ]]; then exit 5; fi
         ;;
+    nmcli) . $T/nmcli ;;
 esac
 EOF
 chmod 0755 "$T/stub"
+# As much of nmcli as the Wi-Fi helper needs, answering like the real one. The
+# networks in range and the known profile come from files, and what arrives
+# through passwd-file goes to $T/passwd: it is no argument, so not in the log.
+cat >"$T/nmcli" <<EOF
+case "\$*" in
+    *"dev wifi list") cat $T/networks ;;
+    *"-f UUID,TYPE connection show") cat $T/profiles ;;
+    "-s "*) if [[ ! -e $T/edit-fails ]]; then sed -n '/security.psk\$/{n;p}' $T/edited; fi ;;
+    *"connection show uuid"*) cat $T/profile ;;
+    "connection add "*) echo "Connection 'x (y)' (22222222-2222-4222-8222-222222222222) successfully added." ;;
+    "connection clone "*) echo "x (\$5) cloned as x (22222222-2222-4222-8222-222222222222)." ;;
+    "connection edit "*)
+        cat >$T/edited
+        echo "\$HOME \$XDG_CACHE_HOME" >$T/edit-home
+        ;;
+    *"connection up uuid"*)
+        cat "\${!#}" >$T/passwd
+        if [[ -e $T/wifi-hangs ]]; then exec sleep 60; fi
+        if [[ -e $T/wifi-fails ]]; then
+            echo "Error: Timeout expired (35 seconds)" >&2
+            exit 3
+        fi
+        ;;
+esac
+EOF
 for p in /usr/bin/apt-get /usr/bin/systemctl /usr/sbin/reboot /usr/bin/nmcli; do
     rm -f "$p"
     cp "$T/stub" "$p"
@@ -384,8 +410,123 @@ ok "connects, writes the kiosk URL and restarts the kiosk through sudo"
 api POST "/frames/$FRAME/agent/apt.upgrade" >"$T/upgrade"
 has "apt.upgrade runs noninteractively" "apt-get DEBIAN_FRONTEND=noninteractive [-o]" "$T/upgrade"
 has "and succeeds" "[frameit] exit code 0" "$T/upgrade"
-api POST "/frames/$FRAME/agent/wifi.connect" '{"ssid":"My Net: 5G","psk":"s3cret pass"}' >/dev/null
-has "wifi.connect reaches nmcli" "nmcli DEBIAN_FRONTEND= [dev] [wifi] [connect] [My Net: 5G] [password] [s3cret pass]" "$LOG"
+# The passphrase must reach nmcli, but not as an argument of anything: every
+# account on the Pi can read those. $LOG has the arguments of each nmcli call.
+KNOWN=11111111-1111-4111-8111-111111111111
+NEW=22222222-2222-4222-8222-222222222222
+hex() { printf %s "$1" | od -An -v -tx1 | tr -d ' \n' | tr a-f A-F; }
+in_range() { # <ssid> <nmcli's SECURITY:WPA-FLAGS:RSN-FLAGS>
+    printf '%s:WPA2:(none):pair_ccmp group_ccmp psk\n%s:%s\n' "$(hex Neighbour)" "$(hex "$1")" "$2" >"$T/networks"
+}
+known() { # <ssid> <key-mgmt>
+    printf 'aaaaaaaa-1111-4111-8111-111111111111:802-3-ethernet\n%s:802-11-wireless\n' "$KNOWN" >"$T/profiles"
+    printf '%s\ninfrastructure\n%s\n' "$1" "$2" >"$T/profile"
+}
+wifi() { # <json>. Sets ANSWER.
+    : >"$LOG"
+    rm -f "$T/passwd"
+    ANSWER=$(api POST "/frames/$FRAME/agent/wifi.connect" "$1" 2>&1) || true
+}
+# The nmcli calls that change something.
+changes() {
+    grep -E '\[(add|clone|modify|edit|up|delete|connect)\]' "$LOG" |
+        sed 's/^nmcli DEBIAN_FRONTEND= //; s,/dev/fd/[0-9]*,<pipe>,; s/\[--wait\] \[[0-9]*\] //'
+}
+UP="[connection] [up] [uuid] [$NEW] [passwd-file] [<pipe>]"
+KEEP="[connection] [modify] [uuid] [$NEW] [connection.autoconnect] [yes]"
+DROP="[connection] [delete] [uuid] [$NEW]"
+ADD="[connection] [add] [save] [no] [type] [wifi] [ifname] [*] [con-name] [My Net: 5G] [autoconnect] [no] [ssid] [My Net: 5G] [wifi-sec.key-mgmt]"
+NET='{"ssid":"My Net: 5G","psk":"s3cret pa\\ss"}'
+: >"$T/profiles"
+
+in_range "My Net: 5G" "WPA2:(none):pair_ccmp group_ccmp psk"
+wifi "$NET"
+has "wifi.connect succeeds" '"ok":true' <(echo "$ANSWER")
+hasnt "the passphrase is in no argument" s3cret "$LOG"
+eq "nmcli gets it through a pipe, escaped" "$(cat "$T/passwd")" '802-11-wireless-security.psk:s3cret\040pa\\ss'
+eq "a new network is saved once it works" "$(changes)" "$ADD [wpa-psk]"$'\n'"$UP"$'\n'"$KEEP"
+
+touch "$T/wifi-fails"
+wifi "$NET"
+rm "$T/wifi-fails"
+has "a wrong passphrase is reported" "Is the passphrase right?" <(echo "$ANSWER")
+hasnt "without repeating it" s3cret <(echo "$ANSWER")
+hasnt "it is in no argument then either" s3cret "$LOG"
+eq "and the new profile is deleted" "$(changes)" "$ADD [wpa-psk]"$'\n'"$UP"$'\n'"$DROP"
+
+known "My Net: 5G" wpa-psk
+wifi "$NET"
+hasnt "a known network: in no argument" s3cret "$LOG"
+eq "it is tried on a copy, then stored in the profile itself" "$(changes)" "[connection] [clone] [--temporary] [uuid] [$KNOWN] [My Net: 5G]
+[connection] [modify] [--temporary] [uuid] [$NEW] [connection.autoconnect] [no] [wifi-sec.key-mgmt] [wpa-psk] [wifi-sec.psk-flags] [2]
+[connection] [modify] [--temporary] [uuid] [$NEW] [wifi-sec.psk-flags] [0]
+$UP
+[connection] [modify] [uuid] [$KNOWN] [wifi-sec.psk-flags] [0]
+[connection] [edit] [uuid] [$KNOWN]
+${UP/$NEW/$KNOWN}
+$DROP"
+eq "through nmcli's editor" "$(cat "$T/edited")" 'nmcli save-confirmation no
+set 802-11-wireless-security.key-mgmt wpa-psk
+set 802-11-wireless-security.psk
+s3cret pa\ss
+save persistent
+quit'
+eq "which can't write its history anywhere" "$(cat "$T/edit-home")" "/dev/null /dev/null"
+touch "$T/edit-fails"
+wifi "$NET"
+rm "$T/edit-fails"
+eq "a profile that can't be changed stays, and the copy is saved" "$(changes | tail -n 2)" "[connection] [edit] [uuid] [$KNOWN]
+$KEEP"
+touch "$T/wifi-fails"
+wifi "$NET"
+rm "$T/wifi-fails"
+eq "a wrong passphrase leaves the known profile alone" \
+    "$(changes | tail -n 1) $(changes | grep -c "\[$KNOWN\]")" "$DROP 1" # the clone
+known "My Net" wpa-psk
+wifi "$NET"
+eq "another network's profile is not used" "$(changes | head -n 1)" "$ADD [wpa-psk]"
+: >"$T/profiles"
+
+in_range "My Net: 5G" "WPA3:(none):pair_ccmp group_ccmp sae"
+wifi "$NET"
+eq "WPA3" "$(changes | head -n 1)" "$ADD [sae]"
+in_range "My Net: 5G" "WPA2 WPA3:(none):pair_ccmp group_ccmp psk sae"
+wifi "$NET"
+eq "WPA2 and WPA3" "$(changes | head -n 1)" "$ADD [wpa-psk]"
+in_range "My Net: 5G" "WEP:(none):(none)"
+wifi "$NET"
+eq "WEP" "$(changes | head -n 1) $(cut -d: -f1 "$T/passwd")" "$ADD [none] 802-11-wireless-security.wep-key0"
+in_range "My Net: 5G" ":(none):(none)"
+printf '%s:WPA2:(none):pair_ccmp group_ccmp psk\n' "$(hex "My Net: 5G")" >>"$T/networks"
+wifi "$NET"
+eq "an open network of the same name is passed over" "$(changes | head -n 1)" "$ADD [wpa-psk]"
+in_range "My Net: 5G" ":(none):(none)"
+wifi '{"ssid":"My Net: 5G"}'
+eq "an open network" "$(changes)" "[dev] [wifi] [connect] [My Net: 5G]"
+wifi "$NET"
+eq "an open network, with a passphrase it has no use for" "$(changes)" "[dev] [wifi] [connect] [My Net: 5G]"
+hasnt "which is in no argument" s3cret "$LOG"
+
+# What the agent does at its timeout: SIGTERM to sudo, which passes it on, but
+# not from its own process group. Hence setsid.
+in_range "My Net: 5G" "WPA2:(none):pair_ccmp group_ccmp psk"
+touch "$T/wifi-hangs"
+: >"$LOG"
+rm -f "$T/passwd"
+setsid runuser -u pi -- sudo -n /usr/local/sbin/frameit-wifi-connect "My Net: 5G" <<<"s3cret pass" >/dev/null 2>&1 &
+HELPER=$!
+wait_for "nmcli to hang" test -s "$T/passwd"
+# Meanwhile, the arguments of all processes, as another user reads them.
+runuser -u kiosk -- sh -c 'cat /proc/[0-9]*/cmdline 2>/dev/null' | tr '\0' ' ' >"$T/cmdlines" || true
+has "another user sees the helper run" "frameit-wifi-connect My Net: 5G" "$T/cmdlines"
+hasnt "but not the passphrase" s3cret "$T/cmdlines"
+pkill -TERM -x sudo
+wait $HELPER || true
+rm "$T/wifi-hangs"
+eq "stopping it deletes the new profile" "$(changes)" "$ADD [wpa-psk]"$'\n'"$UP"$'\n'"$DROP"
+nothing_left() { ! pgrep -f 'frameit-wifi-connect|nmcli|sleep 60'; }
+wait_for "the helper's processes to end" nothing_left
+ok "and leaves nothing running"
 kill $AGENT
 wait $AGENT 2>/dev/null || true
 
