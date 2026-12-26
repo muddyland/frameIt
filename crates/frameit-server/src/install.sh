@@ -156,6 +156,53 @@ check_system() {
     KIOSK_GROUP=$(id -gn "$KIOSK_USER")
 }
 
+uses_dhcpcd() { as_root systemctl is-enabled dhcpcd &>/dev/null; }
+
+# True when every IPv4 default route is wireless. With a cable in as well, the
+# Pi stays online whatever happens to its Wi-Fi.
+only_on_wifi() {
+    local dev wifi=""
+    while read -r dev; do
+        [[ "$dev" == wl* || -e "/sys/class/net/$dev/phy80211" ]] || return 1
+        wifi=1
+    done < <(ip -4 route show default 2>/dev/null | grep -oE 'dev [^ ]+' | cut -d' ' -f2)
+    [[ -n "$wifi" ]]
+}
+
+# Reads NetworkManager's profile files instead of asking nmcli, which needs a
+# running NetworkManager: here it can be stopped or not installed yet. It
+# ignores a profile that others can read, so this does too.
+has_wifi_profile() {
+    local found
+    found=$(as_root find -L /etc/NetworkManager/system-connections /run/NetworkManager/system-connections \
+        -maxdepth 1 -type f -user root ! -perm /077 \
+        -exec grep -lE '^[[:space:]]*type[[:space:]]*=[[:space:]]*(wifi|802-11-wireless)[[:space:]]*$' {} + \
+        2>/dev/null) || true
+    [[ -n "$found" ]]
+}
+
+# start_services replaces dhcpcd with NetworkManager, which doesn't read
+# wpa_supplicant.conf. A Pi that has only Wi-Fi would go offline there and stay
+# offline, so it is refused here: before apt, because installing NetworkManager
+# also starts it, before a v1 agent is removed and before the token is spent.
+check_network() {
+    use_systemd || return 0
+    only_on_wifi || return 0
+    uses_dhcpcd || return 0
+    if has_wifi_profile; then return 0; fi
+    die "this Pi is only connected over Wi-Fi, and the install would take it offline.
+The installer switches it from dhcpcd to NetworkManager, which has no Wi-Fi
+network set up and doesn't read the old settings in wpa_supplicant.conf.
+
+Nothing was changed, and the token was not used. Do one of these:
+  - Plug in a network cable, log in over it if you use SSH, and run this again.
+    Then set up Wi-Fi with \"Change WiFi\" in the frame's agent panel or with
+    'sudo nmtui', and only then unplug the cable.
+  - Install Raspberry Pi OS Bookworm or newer, which uses NetworkManager, with
+    your Wi-Fi network set in Raspberry Pi Imager. Then run this again.
+Running the installer again is safe."
+}
+
 # Nobody may be there to answer, and stdin can be this script (curl | bash), so
 # apt gets neither a question to ask nor the script to eat. A changed
 # configuration file keeps its local version.
@@ -568,8 +615,9 @@ start_services() {
     fi
     step "Starting the services..."
     # nmcli needs NetworkManager; Raspberry Pi OS before Bookworm runs dhcpcd.
-    # Only now, because the switch can interrupt the network.
-    if as_root systemctl is-enabled dhcpcd &>/dev/null; then
+    # Only now, because the switch interrupts the network. check_network has
+    # refused a Pi that has only Wi-Fi and no profile for it.
+    if uses_dhcpcd; then
         echo "    Switching from dhcpcd to NetworkManager"
         as_root systemctl disable --now dhcpcd || true
     fi
@@ -587,6 +635,7 @@ main() {
     parse_args "$@"
     detect_arch
     check_system
+    check_network
     WORK=$(mktemp -d)
     trap 'rm -rf "$WORK"' EXIT
 

@@ -19,6 +19,7 @@ any more: going back needs that copy.
 ### Security
 
 - The Wi-Fi helper on the Pi no longer puts the passphrase in `nmcli`'s arguments, where every local account could read it while the Pi connected. **Operator action:** an agent update doesn't replace the helper. Run the installer again on each Pi, with a token from **Re-enroll this frame**
+- The Pi installer no longer takes a Pi offline that uses dhcpcd (Raspberry Pi OS before Bookworm) and is only on Wi-Fi. It stops before it changes anything, and says what to do
 
 ## 2.0.0 — Rust server, Vue web app, Rust agent
 
