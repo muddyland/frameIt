@@ -14,7 +14,13 @@ any more: going back needs that copy.
 ### Fixed
 
 - Two servers started together on an empty `config` directory use the same `secret.key`. Each could make its own, and admin sessions and frame tokens from the one that was overwritten stopped working at the next restart
+- A new passphrase for a Wi-Fi network the Pi already knows now works on Debian 13 (NetworkManager 1.52), which refused it with `key-mgmt: property is missing`
+- A mistyped Wi-Fi passphrase no longer replaces the one the Pi had for that network
 - The Pi installer no longer takes a Pi offline that uses dhcpcd (Raspberry Pi OS before Bookworm) and is only on Wi-Fi. It stops before it changes anything, and says what to do
+
+### Security
+
+- The Wi-Fi helper on the Pi no longer puts the passphrase in `nmcli`'s arguments, where every local account could read it while the Pi connected. **Operator action:** an agent update doesn't replace the helper. Run the installer again on each Pi, with a token from **Re-enroll this frame**
 
 ## 2.0.0 — Rust server, Vue web app, Rust agent
 
