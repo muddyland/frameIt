@@ -325,8 +325,11 @@ export function changesFrom(f: SettingsForm, before: Settings): Record<string, u
   put('oidc_issuer', f.ssoIssuer.trim(), before.oidc_issuer);
   put('oidc_client_id', f.ssoClientId.trim(), before.oidc_client_id);
   const secret = f.ssoSecret.trim();
-  if (secret !== '') changes['oidc_client_secret'] = secret;
-  else if (f.ssoSecretRemove && before.oidc_client_secret_set) changes['oidc_client_secret'] = null;
+  // Removal wins over typed text: the field keeps its text when disabled, but
+  // "Remove the stored secret" means the admin wants the secret gone.
+  if (f.ssoSecretRemove) {
+    if (before.oidc_client_secret_set) changes['oidc_client_secret'] = null;
+  } else if (secret !== '') changes['oidc_client_secret'] = secret;
   // Empty means the default for these two, and the server answers that.
   put('oidc_display_name', f.ssoName.trim(), before.oidc_display_name);
   put('oidc_scopes', f.ssoScopes.trim().split(/\s+/).join(' '), before.oidc_scopes);
