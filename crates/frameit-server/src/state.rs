@@ -10,6 +10,7 @@ use crate::db::{DB_FILE, Db};
 use crate::downloader::Downloads;
 use crate::events::EventBus;
 use crate::hub::{AgentHub, HubOptions};
+use crate::oidc::Oidc;
 use crate::releases::Releases;
 use crate::session::Keys;
 use crate::throttle::LoginThrottle;
@@ -30,6 +31,7 @@ pub struct Inner {
     /// Enroll attempts, apart from logins: failed enrolls must not lock an
     /// admin out.
     pub enroll_throttle: LoginThrottle,
+    pub oidc: Oidc,
     /// Arc so a request can hand its permit to a `spawn_blocking` task and
     /// keep the slot for as long as the hash runs (see `auth.rs`).
     pub hash_slots: Arc<Semaphore>,
@@ -68,12 +70,14 @@ impl AppState {
         let hub = AgentHub::new(hub, events.clone());
         let releases = Releases::load(&config.agent_bin_dir);
         let downloads = Downloads::new(&config.ytdlp_bin);
+        let oidc = Oidc::new(config.extra_ca.as_deref());
         Ok(Self(Arc::new(Inner {
             db,
             config,
             keys,
             throttle: LoginThrottle::default(),
             enroll_throttle: LoginThrottle::default(),
+            oidc,
             hash_slots: Arc::new(Semaphore::new(HASH_SLOTS)),
             assets,
             events,

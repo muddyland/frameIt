@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Settings } from './api/types';
-import { changesFrom, formFrom, validateForm, type SettingsForm } from './settingsForm';
+import { changesFrom, formFrom, publicOrigin, validateForm, type SettingsForm } from './settingsForm';
 
 function settings(over: Partial<Settings> = {}): Settings {
   return {
@@ -21,6 +21,15 @@ function settings(over: Partial<Settings> = {}): Settings {
     default_title_below_options: '',
     now_playing_token_set: false,
     now_playing_stale_seconds: 120,
+    public_url: '',
+    oidc_enabled: false,
+    oidc_issuer: '',
+    oidc_client_id: '',
+    oidc_client_secret_set: false,
+    oidc_display_name: 'SSO',
+    oidc_scopes: 'openid email profile',
+    oidc_allowed_users: '',
+    oidc_allowed_groups: '',
     ...over,
   };
 }
@@ -42,6 +51,16 @@ function form(over: Partial<SettingsForm> = {}): SettingsForm {
     refresh: '30',
     retention: '',
     stale: '120',
+    publicUrl: '',
+    ssoEnabled: false,
+    ssoIssuer: '',
+    ssoClientId: '',
+    ssoSecret: '',
+    ssoSecretRemove: false,
+    ssoName: 'SSO',
+    ssoScopes: 'openid email profile',
+    ssoUsers: '',
+    ssoGroups: '',
     ...over,
   };
 }
@@ -280,5 +299,89 @@ describe('changesFrom', () => {
       'pool_order',
       'trailer_weight_percent',
     ]);
+  });
+});
+
+describe('single sign-on', () => {
+  const on = {
+    public_url: 'https://frames.example.com',
+    oidc_enabled: true,
+    oidc_issuer: 'https://auth.example.com/realm/',
+    oidc_client_id: 'frameit',
+    oidc_client_secret_set: true,
+    oidc_display_name: 'Home',
+    oidc_allowed_users: 'ann@example.com\nuser-1',
+  };
+  const stored = settings(on);
+  const edited = (over: Partial<SettingsForm>) => ({ ...formFrom(stored), ...over });
+
+  it('loads the row, but there is no secret to load', () => {
+    const f = formFrom(stored);
+    expect(f).toMatchObject({ ssoEnabled: true, ssoIssuer: on.oidc_issuer, ssoSecret: '', ssoName: 'Home' });
+    expect(validateForm(f, stored)).toEqual({});
+    expect(changesFrom(f, stored)).toEqual({});
+  });
+
+  it('needs its three fields only while it is on', () => {
+    expect(Object.keys(validateForm(form({ ssoEnabled: true }))).sort()).toEqual(['publicUrl', 'ssoClientId', 'ssoIssuer']);
+    expect(validateForm(form())).toEqual({});
+  });
+
+  it('takes an origin as the public URL, as the server does', () => {
+    for (const [s, origin] of [
+      ['https://frames.example.com', 'https://frames.example.com'],
+      [' https://Frames.example.com:443/ ', 'https://frames.example.com'],
+      ['http://10.0.0.5:5000', 'http://10.0.0.5:5000'],
+      ['frames.example.com', null],
+      ['ftp://frames.example.com', null],
+      ['https://frames.example.com/app', null],
+      ['https://u:p@frames.example.com', null],
+      ['https://frames.example.com/?x', null],
+      ['', null],
+    ] as const) {
+      expect(publicOrigin(s), s).toBe(origin);
+    }
+    expect(validateForm(form({ publicUrl: 'https://frames.example.com/app' }))).toHaveProperty('publicUrl');
+    expect(changesFrom(edited({ publicUrl: 'https://frames.example.com/' }), stored)).toEqual({});
+  });
+
+  it('checks the issuer, the scopes and the lengths', () => {
+    for (const bad of ['http://auth.example.com', 'auth.example.com', 'https://auth.example.com/?x=1', 'https://u@auth.example.com']) {
+      expect(validateForm(form({ ssoIssuer: bad })), bad).toHaveProperty('ssoIssuer');
+    }
+    expect(validateForm(form({ ssoIssuer: 'https://auth.example.com/realm/' }))).toEqual({});
+    expect(validateForm(form({ ssoScopes: 'email openid2' }))).toHaveProperty('ssoScopes');
+    // Empty is the default, on the server too.
+    expect(validateForm(form({ ssoScopes: ' ' }))).toEqual({});
+    expect(validateForm(form({ ssoUsers: 'x'.repeat(4001) }))).toHaveProperty('ssoUsers');
+  });
+
+  it('keeps, replaces or removes the secret', () => {
+    expect(changesFrom(edited({ ssoSecret: ' new ' }), stored)).toEqual({ oidc_client_secret: 'new' });
+    expect(changesFrom(edited({ ssoSecretRemove: true }), stored)).toEqual({ oidc_client_secret: null });
+  });
+
+  it('asks for the secret again when the issuer changes', () => {
+    const other = { ssoIssuer: 'https://other.example.com' };
+    expect(validateForm(edited(other), stored)).toHaveProperty('ssoSecret');
+    expect(validateForm(edited({ ...other, ssoSecret: 'new' }), stored)).toEqual({});
+    expect(validateForm(edited({ ...other, ssoSecretRemove: true }), stored)).toEqual({});
+    // Only a slash at the end.
+    expect(validateForm(edited({ ssoIssuer: 'https://auth.example.com/realm' }), stored)).toEqual({});
+  });
+
+  it('sends the other fields as the server stores them', () => {
+    expect(
+      changesFrom(
+        edited({ ssoEnabled: false, ssoClientId: ' x ', ssoScopes: 'openid   groups', ssoUsers: '', ssoGroups: 'admins\n' }),
+        stored,
+      ),
+    ).toEqual({
+      oidc_enabled: false,
+      oidc_client_id: 'x',
+      oidc_scopes: 'openid groups',
+      oidc_allowed_users: '',
+      oidc_allowed_groups: 'admins',
+    });
   });
 });

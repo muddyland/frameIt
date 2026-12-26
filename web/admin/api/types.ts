@@ -1,8 +1,17 @@
 /** Shapes of the `/api` responses the admin UI reads (Contract 2 on #1). Timestamps are RFC 3339, UTC. */
 
 export interface User {
-  id: number;
+  /** Null for somebody from the sign-in provider: there is no account behind them. */
+  id: number | null;
   username: string;
+  /** Signed in through the provider, not with the password. */
+  sso: boolean;
+}
+
+/** The sign-in provider's button. The link is absolute: the sign-in starts on the public address. */
+export interface SsoButton {
+  name: string;
+  url: string;
 }
 
 /** `GET /auth/session` */
@@ -10,6 +19,8 @@ export interface Session {
   setup_required: boolean;
   user: User | null;
   csrf: string | null;
+  /** Null while single sign-on is off. */
+  sso: SsoButton | null;
 }
 
 /** `POST /auth/login`, `/auth/setup` and `/auth/password`: a new session. */
@@ -41,6 +52,25 @@ export interface Settings {
   /** Whether a Now Playing webhook token exists. The token itself is never returned. */
   now_playing_token_set: boolean;
   now_playing_stale_seconds: number;
+  /** Where people open FrameIT, as an origin. Empty when it isn't set. */
+  public_url: string;
+  oidc_enabled: boolean;
+  oidc_issuer: string;
+  oidc_client_id: string;
+  /** Whether a client secret is stored. The secret itself is never returned. */
+  oidc_client_secret_set: boolean;
+  oidc_display_name: string;
+  oidc_scopes: string;
+  /** One entry per line. */
+  oidc_allowed_users: string;
+  oidc_allowed_groups: string;
+}
+
+/** `POST /settings/oidc-test` */
+export interface OidcTestResult {
+  ok: boolean;
+  message: string;
+  warnings: string[];
 }
 
 /** One row of `GET /api-tokens`. `prefix` is the first characters of the token, for display. */

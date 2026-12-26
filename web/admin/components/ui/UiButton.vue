@@ -9,6 +9,7 @@ const {
   disabled = false,
   to = undefined,
   href = undefined,
+  sameTab = false,
 } = defineProps<{
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
   type?: 'button' | 'submit';
@@ -19,6 +20,8 @@ const {
   to?: RouteLocationRaw;
   /** The same for a page outside the admin app, in a new tab. */
   href?: string;
+  /** Opens `href` in this tab instead. */
+  sameTab?: boolean;
 }>();
 </script>
 
@@ -34,7 +37,7 @@ const {
   <a
     v-else-if="href"
     :href="href"
-    target="_blank"
+    :target="sameTab ? undefined : '_blank'"
     rel="noopener"
     class="btn"
     :class="variant"

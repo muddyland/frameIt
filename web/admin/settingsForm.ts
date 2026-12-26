@@ -40,6 +40,19 @@ export interface SettingsForm {
   /** Empty means "keep forever" (null on the server). */
   retention: Num;
   stale: Num;
+  publicUrl: string;
+  ssoEnabled: boolean;
+  ssoIssuer: string;
+  ssoClientId: string;
+  /** A new client secret. Empty keeps the stored one, which the server never shows. */
+  ssoSecret: string;
+  /** Removes the stored secret. */
+  ssoSecretRemove: boolean;
+  ssoName: string;
+  ssoScopes: string;
+  /** One entry per line. */
+  ssoUsers: string;
+  ssoGroups: string;
 }
 
 /** Per-field errors, keyed by form field. Empty when the form is valid. */
@@ -54,6 +67,13 @@ const LIMITS = {
   refresh: { min: 5, max: 3600 },
   retention: { min: 1, max: 3650 },
   stale: { min: 10, max: 3600 },
+  urlMax: 255,
+  issuerMax: 500,
+  clientIdMax: 255,
+  secretMax: 1000,
+  ssoNameMax: 64,
+  scopesMax: 500,
+  allowedMax: 4000,
 } as const;
 
 /** The rotations the server accepts. Typed `number[]` so `.includes` takes a
@@ -77,8 +97,40 @@ export function formFrom(s: Settings): SettingsForm {
     refresh: String(s.dashboard_refresh_seconds),
     retention: s.log_retention_days === null ? '' : String(s.log_retention_days),
     stale: String(s.now_playing_stale_seconds),
+    publicUrl: s.public_url,
+    ssoEnabled: s.oidc_enabled,
+    ssoIssuer: s.oidc_issuer,
+    ssoClientId: s.oidc_client_id,
+    ssoSecret: '',
+    ssoSecretRemove: false,
+    ssoName: s.oidc_display_name,
+    ssoScopes: s.oidc_scopes,
+    ssoUsers: s.oidc_allowed_users,
+    ssoGroups: s.oidc_allowed_groups,
   };
 }
+
+function parseUrl(s: string): URL | null {
+  try {
+    return new URL(s.trim());
+  } catch {
+    return null;
+  }
+}
+
+/** The origin in `s`, or null when it isn't one: FrameIT is always at the root. As `public_origin` in oidc/mod.rs. */
+export function publicOrigin(s: string): string | null {
+  const url = parseUrl(s);
+  if (!url || !/^https?:$/.test(url.protocol)) return null;
+  return url.href === `${url.origin}/` ? url.origin : null;
+}
+
+function isIssuer(s: string): boolean {
+  const url = parseUrl(s);
+  return url?.protocol === 'https:' && url.href === `${url.origin}${url.pathname}`;
+}
+
+const sameIssuer = (a: string, b: string) => a.trim().replace(/\/+$/, '') === b.trim().replace(/\/+$/, '');
 
 /**
  * The inputs are `type=number`, and Vue's v-model casts those to a number on
@@ -101,7 +153,8 @@ function rangeError(value: number, { min, max }: { min: number; max: number }, w
   return `${what} must be between ${min} and ${max} ${unit}.`;
 }
 
-export function validateForm(f: SettingsForm): SettingsErrors {
+/** `before` is the stored row; without it, what depends on that isn't checked. */
+export function validateForm(f: SettingsForm, before?: Settings): SettingsErrors {
   const errors: SettingsErrors = {};
 
   const interval = wholeNumber(f.interval);
@@ -161,6 +214,38 @@ export function validateForm(f: SettingsForm): SettingsErrors {
   else if (stale < LIMITS.stale.min || stale > LIMITS.stale.max)
     errors.stale = rangeError(stale, LIMITS.stale, 'Stale timeout', 'seconds');
 
+  Object.assign(errors, validateSso(f, before));
+  return errors;
+}
+
+function validateSso(f: SettingsForm, before?: Settings): SettingsErrors {
+  const errors: SettingsErrors = {};
+  for (const [key, max] of [
+    ['publicUrl', LIMITS.urlMax],
+    ['ssoIssuer', LIMITS.issuerMax],
+    ['ssoClientId', LIMITS.clientIdMax],
+    ['ssoSecret', LIMITS.secretMax],
+    ['ssoName', LIMITS.ssoNameMax],
+    ['ssoScopes', LIMITS.scopesMax],
+    ['ssoUsers', LIMITS.allowedMax],
+    ['ssoGroups', LIMITS.allowedMax],
+  ] as const) {
+    if (f[key].trim().length > max) errors[key] = `At most ${max} characters.`;
+  }
+  if (f.publicUrl.trim() !== '' && !publicOrigin(f.publicUrl))
+    errors.publicUrl = 'Enter an address like https://frames.example.com, without a path.';
+  if (f.ssoIssuer.trim() !== '' && !isIssuer(f.ssoIssuer)) errors.ssoIssuer = 'Enter an https address.';
+  const scopes = f.ssoScopes.trim();
+  if (scopes !== '' && !scopes.split(/\s+/).includes('openid')) errors.ssoScopes = 'The scopes must include openid.';
+  if (f.ssoEnabled) {
+    for (const key of ['publicUrl', 'ssoIssuer', 'ssoClientId'] as const) {
+      if (f[key].trim() === '') errors[key] = 'Required for single sign-on.';
+    }
+  }
+  // The server refuses this too: the stored secret must not go to another provider.
+  if (before?.oidc_client_secret_set && !f.ssoSecretRemove && f.ssoSecret.trim() === ''
+    && !sameIssuer(f.ssoIssuer, before.oidc_issuer))
+    errors.ssoSecret = 'The issuer has changed: enter its client secret, or remove the stored one.';
   return errors;
 }
 
@@ -233,6 +318,20 @@ export function changesFrom(f: SettingsForm, before: Settings): Record<string, u
 
   const stale = wholeNumber(f.stale);
   if (!Number.isNaN(stale)) put('now_playing_stale_seconds', stale, before.now_playing_stale_seconds);
+
+  // As the server stores it, so that a slash at the end is no change.
+  put('public_url', publicOrigin(f.publicUrl) ?? f.publicUrl.trim(), before.public_url);
+  put('oidc_enabled', f.ssoEnabled, before.oidc_enabled);
+  put('oidc_issuer', f.ssoIssuer.trim(), before.oidc_issuer);
+  put('oidc_client_id', f.ssoClientId.trim(), before.oidc_client_id);
+  const secret = f.ssoSecret.trim();
+  if (secret !== '') changes['oidc_client_secret'] = secret;
+  else if (f.ssoSecretRemove && before.oidc_client_secret_set) changes['oidc_client_secret'] = null;
+  // Empty means the default for these two, and the server answers that.
+  put('oidc_display_name', f.ssoName.trim(), before.oidc_display_name);
+  put('oidc_scopes', f.ssoScopes.trim().split(/\s+/).join(' '), before.oidc_scopes);
+  put('oidc_allowed_users', f.ssoUsers.trim(), before.oidc_allowed_users);
+  put('oidc_allowed_groups', f.ssoGroups.trim(), before.oidc_allowed_groups);
 
   return changes;
 }

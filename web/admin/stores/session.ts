@@ -2,7 +2,7 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 
 import { api, ApiError } from '../api/client';
-import type { SignedIn, User } from '../api/types';
+import type { SignedIn, SsoButton, User } from '../api/types';
 
 /** Who is signed in. The router's guards decide from this; the server decides for real. */
 export const useSessionStore = defineStore('session', () => {
@@ -11,12 +11,15 @@ export const useSessionStore = defineStore('session', () => {
   const loadError = ref<string | null>(null);
   const setupRequired = ref(false);
   const user = ref<User | null>(null);
+  /** The sign-in provider's button, while single sign-on is on. */
+  const sso = ref<SsoButton | null>(null);
 
   async function load() {
     try {
       const session = await api.loadSession();
       setupRequired.value = session.setup_required;
       user.value = session.user;
+      sso.value = session.sso;
       loaded.value = true;
       loadError.value = null;
     } catch (e) {
@@ -74,6 +77,7 @@ export const useSessionStore = defineStore('session', () => {
     loadError,
     setupRequired,
     user,
+    sso,
     load,
     expire,
     login,

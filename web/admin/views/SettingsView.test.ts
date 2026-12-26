@@ -29,6 +29,15 @@ function settings(over: Partial<Settings> = {}): Settings {
     default_title_below_options: '',
     now_playing_token_set: false,
     now_playing_stale_seconds: 120,
+    public_url: '',
+    oidc_enabled: false,
+    oidc_issuer: '',
+    oidc_client_id: '',
+    oidc_client_secret_set: false,
+    oidc_display_name: 'SSO',
+    oidc_scopes: 'openid email profile',
+    oidc_allowed_users: '',
+    oidc_allowed_groups: '',
     ...over,
   };
 }
@@ -623,5 +632,109 @@ describe('content mode and pinned item', () => {
     expect(typeField).toContain('Pick what to pin');
     const itemField = wrapper.get('[data-test="pinned-id"]').element.parentElement?.textContent ?? '';
     expect(itemField).toContain('Pick the item to pin');
+  });
+});
+
+describe('single sign-on', () => {
+  const on: Partial<Settings> = {
+    public_url: 'https://frames.example.com',
+    oidc_enabled: true,
+    oidc_issuer: 'https://auth.example.com',
+    oidc_client_id: 'frameit',
+    oidc_client_secret_set: true,
+    oidc_allowed_users: 'user-1',
+  };
+  const field = (name: string) => wrapper.get(`[data-test="${name}"]`);
+
+  async function save() {
+    await field('save').trigger('click');
+    await flushPromises();
+  }
+
+  it('is a section of its own, off, and says when nobody may sign in', async () => {
+    await open({}, settings(), '#sso');
+    expect(field('section-sso').text()).toBe('Single sign-on');
+    expect(field('sso-enabled').isVisible()).toBe(true);
+    expect((field('sso-enabled').get('input').element as HTMLInputElement).checked).toBe(false);
+    expect(wrapper.find('[data-test="sso-nobody"]').exists()).toBe(false);
+    await field('sso-enabled').get('input').setValue(true);
+    expect(field('sso-nobody').text()).toContain('Nobody can sign in');
+    await field('sso-groups').setValue('admins');
+    expect(wrapper.find('[data-test="sso-nobody"]').exists()).toBe(false);
+  });
+
+  it('is not saved half configured, and leads to the section', async () => {
+    const calls = await open({ 'PATCH /settings': () => json(settings()) });
+    await field('sso-enabled').get('input').setValue(true);
+    await save();
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    expect(router.currentRoute.value.hash).toBe('#sso');
+    expect(wrapper.text()).toContain('Required for single sign-on.');
+  });
+
+  it('shows the redirect URL of the public URL, not of the address in use', async () => {
+    await open({}, settings(), '#sso');
+    expect(value('[data-test="sso-redirect"]')).toBe('');
+    expect(field('sso-redirect-copy').attributes('disabled')).toBeDefined();
+    await field('public-url').setValue('https://frames.example.com/');
+    expect(value('[data-test="sso-redirect"]')).toBe('https://frames.example.com/api/auth/oidc/callback');
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await field('sso-redirect-copy').trigger('click');
+    expect(writeText).toHaveBeenCalledWith('https://frames.example.com/api/auth/oidc/callback');
+  });
+
+  it('sends a new secret once and forgets it', async () => {
+    const calls = await open({ 'PATCH /settings': () => json(settings(on)) }, settings(on), '#sso');
+    expect(wrapper.text()).toContain('A secret is stored, and is never shown.');
+    expect(value('[data-test="sso-secret"]')).toBe('');
+    expect(field('sso-secret').attributes('type')).toBe('password');
+    await field('sso-secret').setValue('hunter2');
+    await save();
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ oidc_client_secret: 'hunter2' });
+    expect(value('[data-test="sso-secret"]')).toBe('');
+  });
+
+  it('tests the values in the form, and drops a result they have outgrown', async () => {
+    const answers = [
+      { ok: true, message: 'Found the provider and 1 signing key.', warnings: ["The provider doesn't list these scopes: groups."] },
+      { ok: false, message: 'it answered 404', warnings: [] },
+    ];
+    const calls = await open({ 'POST /settings/oidc-test': () => json(answers.shift()) }, settings(), '#sso');
+    expect(field('sso-test').attributes('disabled')).toBeDefined();
+    await field('sso-issuer').setValue(' https://auth.example.com ');
+    await field('sso-test').trigger('click');
+    await flushPromises();
+    expect(calls.find((c) => c.path === '/settings/oidc-test')?.body).toEqual({
+      issuer: 'https://auth.example.com',
+      scopes: 'openid email profile',
+    });
+    expect(field('sso-test-result').text()).toContain('Found the provider');
+    expect(field('sso-test-result').text()).toContain('groups');
+
+    await field('sso-issuer').setValue('https://other.example.com');
+    expect(field('sso-test-result').text()).not.toContain('Found');
+    await field('sso-test').trigger('click');
+    await flushPromises();
+    expect(field('sso-test-result').text()).toBe('it answered 404');
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('leads to the sign-in page when the change ended the own session', async () => {
+    let session: unknown = { ...SIGNED_IN, user: { id: null, username: 'Ann', sso: true } };
+    await open(
+      {
+        'GET /auth/session': () => json(session),
+        'PATCH /settings': () => {
+          session = { ...SIGNED_IN, user: null, csrf: null };
+          return json(settings({ ...on, oidc_allowed_users: 'somebody-else' }));
+        },
+      },
+      settings(on),
+      '#sso',
+    );
+    await field('sso-users').setValue('somebody-else');
+    await save();
+    expect(router.currentRoute.value.name).toBe('login');
   });
 });

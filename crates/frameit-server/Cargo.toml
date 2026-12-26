@@ -23,9 +23,10 @@ mime_guess.workspace = true
 # children). Same version as the agent.
 nix = { version = "0.31.4", default-features = false, features = ["fs", "signal"] }
 pbkdf2.workspace = true
-# Only for trailer thumbnails. The agent's version, on rustls with ring and the
-# bundled webpki roots, so there is no OpenSSL here either.
+# For trailer thumbnails and the sign-in provider. The agent's version, on rustls
+# with ring and the bundled webpki roots, so there is no OpenSSL here either.
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"] }
+ring.workspace = true
 rust-embed.workspace = true
 scrypt.workspace = true
 serde.workspace = true
@@ -37,13 +38,17 @@ tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "tim
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 escargot.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
 http-body-util.workspace = true
+# The test sign-in provider speaks TLS with a certificate from a throwaway CA.
+rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "ring", "pem"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { workspace = true, features = ["connect", "handshake"] }
 tower.workspace = true

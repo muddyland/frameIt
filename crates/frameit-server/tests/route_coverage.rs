@@ -1,7 +1,8 @@
 //! Every `/api` route is either on the explicit public allowlist or rejects
 //! an unauthenticated request with 401, proven by calling it.
 //!
-//! The allowlist is the Auth section of Contract 2 (dev-projects/frameit#1).
+//! The allowlist is the Auth section of Contract 2 (dev-projects/frameit#1), and
+//! the two routes a sign-in through an OIDC provider goes through (#64).
 //! A route that should be public must be added here, in review, on purpose.
 
 mod common;
@@ -19,6 +20,8 @@ const PUBLIC: &[&str] = &[
     "/auth/session",
     "/auth/setup",
     "/auth/login",
+    "/auth/oidc/start",
+    "/auth/oidc/callback",
     "/agents/enroll",
     "/agents/ws",
     "/agents/releases/",

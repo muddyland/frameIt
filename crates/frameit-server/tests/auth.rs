@@ -13,7 +13,7 @@ use axum::{
 };
 use common::{ADMIN, PASSWORD, TestServer};
 use frameit_server::{
-    db::{DB_FILE, Db},
+    db::{DB_FILE, Db, MIGRATOR},
     session::COOKIE_NAME,
     state::HASH_SLOTS,
     throttle::LOGIN_MAX_ATTEMPTS,
@@ -29,7 +29,7 @@ async fn session_reports_setup_required_until_an_admin_exists() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(
         r.json(),
-        json!({ "setup_required": true, "user": null, "csrf": null })
+        json!({ "setup_required": true, "user": null, "csrf": null, "sso": null })
     );
 
     let mut admin = s.admin().await;
@@ -42,7 +42,7 @@ async fn session_reports_setup_required_until_an_admin_exists() {
     let r = s.get("/api/auth/session").await;
     assert_eq!(
         r.json(),
-        json!({ "setup_required": false, "user": null, "csrf": null })
+        json!({ "setup_required": false, "user": null, "csrf": null, "sso": null })
     );
 }
 
@@ -908,7 +908,7 @@ async fn migrations_are_idempotent_and_survive_reopen() {
         .fetch_one(&again.read)
         .await
         .unwrap();
-    assert_eq!(applied, 1);
+    assert_eq!(applied, MIGRATOR.iter().count() as i64);
     again.close().await;
 }
 

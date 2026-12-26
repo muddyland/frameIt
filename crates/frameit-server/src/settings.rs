@@ -7,14 +7,18 @@
 //! (legacy committed nothing on an error either, but only by rollback), and a
 //! body that isn't a JSON object is a 400 rather than silently "no changes".
 //! Unknown keys are ignored, so the UI can send back what GET returned.
+//!
+//! The `oidc_*` fields and `public_url` are new in v2. The client secret can be
+//! written and never read back: the row read here doesn't even contain it.
 
 use axum::{Json, extract::State};
 use serde_json::{Map, Value, json};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 
 use crate::auth::Admin;
 use crate::config::hex;
 use crate::error::{ApiError, ApiJson, ApiResult};
+use crate::oidc;
 use crate::session::credential_hash;
 use crate::state::AppState;
 
@@ -36,13 +40,24 @@ struct SettingsRow {
     default_title_below_options: Option<String>,
     now_playing_token_hash: Option<String>,
     now_playing_stale_seconds: i64,
+    public_url: Option<String>,
+    oidc_enabled: bool,
+    oidc_issuer: Option<String>,
+    oidc_client_id: Option<String>,
+    oidc_client_secret_set: bool,
+    oidc_display_name: String,
+    oidc_scopes: String,
+    oidc_allowed_users: Option<String>,
+    oidc_allowed_groups: Option<String>,
 }
 
 const COLUMNS: &str = "default_title_above, default_title_below, default_interval_seconds, \
 default_rotation, default_content_mode, default_pinned_type, default_pinned_id, pool_order, \
 trailer_weight_percent, dashboard_refresh_seconds, signal_poll_seconds, log_retention_days, \
 default_title_above_options, default_title_below_options, now_playing_token_hash, \
-now_playing_stale_seconds";
+now_playing_stale_seconds, public_url, oidc_enabled, oidc_issuer, oidc_client_id, \
+oidc_client_secret IS NOT NULL AS oidc_client_secret_set, oidc_display_name, oidc_scopes, \
+oidc_allowed_users, oidc_allowed_groups";
 
 impl SettingsRow {
     /// The legacy `Settings.to_dict()` minus the dropped strict-mode switches.
@@ -65,6 +80,16 @@ impl SettingsRow {
             // Only whether a token exists, never the value (or its hash).
             "now_playing_token_set": self.now_playing_token_hash.is_some(),
             "now_playing_stale_seconds": self.now_playing_stale_seconds,
+            "public_url": self.public_url.clone().unwrap_or_default(),
+            "oidc_enabled": self.oidc_enabled,
+            "oidc_issuer": self.oidc_issuer.clone().unwrap_or_default(),
+            "oidc_client_id": self.oidc_client_id.clone().unwrap_or_default(),
+            // As with the token: whether there is one, never the value.
+            "oidc_client_secret_set": self.oidc_client_secret_set,
+            "oidc_display_name": self.oidc_display_name,
+            "oidc_scopes": self.oidc_scopes,
+            "oidc_allowed_users": self.oidc_allowed_users.clone().unwrap_or_default(),
+            "oidc_allowed_groups": self.oidc_allowed_groups.clone().unwrap_or_default(),
         })
     }
 }
@@ -132,7 +157,19 @@ const FIELDS: &[(&str, Validator)] = &[
     ("now_playing_stale_seconds", |b, k| {
         want_int(b, k, Some(10), Some(3600), false, true)
     }),
+    ("public_url", public_url),
+    ("oidc_enabled", switch),
+    ("oidc_issuer", issuer),
+    ("oidc_client_id", |b, k| text_or_null(b, k, 255)),
+    // Encrypted in `patch` before it is stored.
+    (CLIENT_SECRET, |b, k| text_or_null(b, k, 1000)),
+    ("oidc_display_name", |b, k| text_or(b, k, 64, "SSO")),
+    ("oidc_scopes", scopes),
+    ("oidc_allowed_users", |b, k| text_or_null(b, k, 4000)),
+    ("oidc_allowed_groups", |b, k| text_or_null(b, k, 4000)),
 ];
+
+const CLIENT_SECRET: &str = "oidc_client_secret";
 
 /// Validates every known key in `body`; the changes to write, in order.
 pub fn validate(body: &Map<String, Value>) -> Result<Vec<(&'static str, Field)>, ApiError> {
@@ -159,30 +196,84 @@ pub async fn patch(
     let Value::Object(body) = body else {
         return Err(ApiError::bad_request("body must be a JSON object"));
     };
-    let changes = validate(&body)?;
-    let row: SettingsRow = if changes.is_empty() {
-        sqlx::query_as(AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM settings WHERE id = 1"
-        )))
-        .fetch_one(&state.db.read)
-        .await?
-    } else {
-        let sets: Vec<String> = changes.iter().map(|(c, _)| format!("{c} = ?")).collect();
-        let sql = format!(
-            "UPDATE settings SET {} WHERE id = 1 RETURNING {COLUMNS}",
-            sets.join(", ")
-        );
-        let mut q = sqlx::query_as::<_, SettingsRow>(AssertSqlSafe(sql));
-        for (_, v) in changes {
-            q = match v {
-                Field::Null => q.bind(None::<i64>),
-                Field::Int(i) => q.bind(i),
-                Field::Text(s) => q.bind(s),
-            };
+    let mut changes = validate(&body)?;
+    for (key, value) in &mut changes {
+        if *key == CLIENT_SECRET
+            && let Field::Text(plain) = value
+        {
+            *plain = state.keys.seal_secret(plain);
         }
-        q.fetch_one(&state.db.write).await?
-    };
+    }
+    // One transaction: a combination that is refused below leaves no trace.
+    let mut tx = state.db.write.begin().await?;
+    let before = read(&mut tx).await?;
+    if changes.is_empty() {
+        return Ok(Json(before.to_json()));
+    }
+    let has = |prefix: &str| changes.iter().any(|(k, _)| k.starts_with(prefix));
+    let (sso, new_secret) = (has("oidc_") || has("public_url"), has(CLIENT_SECRET));
+    let sets: Vec<String> = changes.iter().map(|(c, _)| format!("{c} = ?")).collect();
+    let sql = format!(
+        "UPDATE settings SET {} WHERE id = 1 RETURNING {COLUMNS}",
+        sets.join(", ")
+    );
+    let mut q = sqlx::query_as::<_, SettingsRow>(AssertSqlSafe(sql));
+    for (_, v) in changes {
+        q = match v {
+            Field::Null => q.bind(None::<i64>),
+            Field::Int(i) => q.bind(i),
+            Field::Text(s) => q.bind(s),
+        };
+    }
+    let row = q.fetch_one(&mut *tx).await?;
+    if sso {
+        check_sso(&before, &row, new_secret)?;
+        oidc::end_disallowed(&mut tx).await?;
+    }
+    tx.commit().await?;
+    if sso {
+        tracing::info!(
+            "[security] single sign-on settings changed; it is {}",
+            if row.oidc_enabled { "on" } else { "off" }
+        );
+    }
     Ok(Json(row.to_json()))
+}
+
+async fn read(db: &mut SqliteConnection) -> Result<SettingsRow, sqlx::Error> {
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM settings WHERE id = 1"
+    )))
+    .fetch_one(db)
+    .await
+}
+
+/// What only makes sense looking at all the single sign-on fields together.
+fn check_sso(before: &SettingsRow, after: &SettingsRow, new_secret: bool) -> ApiResult<()> {
+    if after.oidc_enabled {
+        for (key, value) in [
+            ("public_url", &after.public_url),
+            ("oidc_issuer", &after.oidc_issuer),
+            ("oidc_client_id", &after.oidc_client_id),
+        ] {
+            if value.is_none() {
+                return Err(bad(format!("'{key}' is required for single sign-on")));
+            }
+        }
+    }
+    // The secret goes to whatever the issuer names as its token endpoint. If the
+    // issuer could be changed underneath it, anybody with an admin session or an
+    // API token could have the secret sent to a server of their own.
+    let issuer = |row: &SettingsRow| row.oidc_issuer.clone().unwrap_or_default();
+    if before.oidc_client_secret_set
+        && !new_secret
+        && !oidc::same_issuer(&issuer(before), &issuer(after))
+    {
+        return Err(bad(format!(
+            "'{CLIENT_SECRET}' must be entered again, or removed, when the issuer changes"
+        )));
+    }
+    Ok(())
 }
 
 /// Mints a new webhook token and returns it exactly once; only its sha256 is
@@ -229,6 +320,58 @@ pub(crate) fn text_or_null(
     } else {
         Field::Text(s.to_owned())
     })
+}
+
+/// [`text_or_null`] for a field that can't be empty: that means the default.
+fn text_or(
+    body: &Map<String, Value>,
+    key: &str,
+    max_len: usize,
+    default: &str,
+) -> Result<Field, ApiError> {
+    Ok(match text_or_null(body, key, max_len)? {
+        Field::Null => Field::Text(default.to_owned()),
+        field => field,
+    })
+}
+
+/// A switch that opens a way in takes true or false and guesses nothing.
+fn switch(body: &Map<String, Value>, key: &'static str) -> Result<Field, ApiError> {
+    match body.get(key) {
+        Some(Value::Bool(on)) => Ok(Field::Int(i64::from(*on))),
+        _ => Err(bad(format!("'{key}' must be true or false"))),
+    }
+}
+
+fn public_url(body: &Map<String, Value>, key: &'static str) -> Result<Field, ApiError> {
+    match text_or_null(body, key, 255)? {
+        Field::Text(s) => oidc::public_origin(&s).map(Field::Text).ok_or_else(|| {
+            bad(format!(
+                "'{key}' must be an address like https://frames.example.com, without a path"
+            ))
+        }),
+        field => Ok(field),
+    }
+}
+
+fn issuer(body: &Map<String, Value>, key: &'static str) -> Result<Field, ApiError> {
+    match text_or_null(body, key, 500)? {
+        Field::Text(s) if !oidc::is_issuer_url(&s) => {
+            Err(bad(format!("'{key}' must be an https URL")))
+        }
+        field => Ok(field),
+    }
+}
+
+fn scopes(body: &Map<String, Value>, key: &'static str) -> Result<Field, ApiError> {
+    let Field::Text(s) = text_or(body, key, 500, "openid email profile")? else {
+        return Ok(Field::Null);
+    };
+    let all: Vec<&str> = s.split_whitespace().collect();
+    if !all.contains(&"openid") {
+        return Err(bad(format!("'{key}' must include openid")));
+    }
+    Ok(Field::Text(all.join(" ")))
 }
 
 /// Python's `int()` on what JSON can carry: integers, floats (truncated

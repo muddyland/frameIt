@@ -174,6 +174,11 @@ async fn every_field_is_carried_over() {
             "default_title_below_options": "Só aqui",
             "now_playing_token_hash": credential_hash(token),
             "now_playing_stale_seconds": 240,
+            // Not in v1: off, and nobody allowed.
+            "public_url": null, "oidc_enabled": 0, "oidc_issuer": null, "oidc_client_id": null,
+            "oidc_client_secret": null, "oidc_display_name": "SSO",
+            "oidc_scopes": "openid email profile", "oidc_allowed_users": null,
+            "oidc_allowed_groups": null,
         })]
     );
     assert_eq!(

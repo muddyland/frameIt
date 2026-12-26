@@ -1,4 +1,6 @@
-//! Signed admin session cookies and their CSRF tokens.
+//! Signed admin session cookies and their CSRF tokens. This is the session of a
+//! password sign-in; one through an OpenID Connect provider is in [`crate::oidc`]
+//! and shares the cookie's name.
 //!
 //! The cookie is stateless: `v1.<user id>.<expiry>.<fingerprint>.<csrf>.<mac>`,
 //! where `mac` is HMAC-SHA256 over everything before it, keyed with a key
@@ -21,6 +23,7 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use hmac::{Hmac, KeyInit, Mac};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -40,13 +43,19 @@ type HmacSha256 = Hmac<Sha256>;
 pub struct Keys {
     secret: Vec<u8>,
     session: [u8; 32],
+    oidc_secret: [u8; 32],
 }
 
 impl Keys {
     pub fn new(secret_key: &str) -> Self {
         let secret = secret_key.as_bytes().to_vec();
         let session = hmac(&secret, b"frameit v2 admin session cookie");
-        Self { secret, session }
+        let oidc_secret = hmac(&secret, b"frameit v2 oidc client secret");
+        Self {
+            secret,
+            session,
+            oidc_secret,
+        }
     }
 
     /// The legacy frame token: HMAC-SHA256(secret key, `frame:<id>`), hex,
@@ -63,6 +72,36 @@ impl Keys {
                 .as_bytes()
                 .ct_eq(token.as_bytes()),
         )
+    }
+
+    fn secret_box(&self) -> LessSafeKey {
+        let key = UnboundKey::new(&CHACHA20_POLY1305, &self.oidc_secret);
+        LessSafeKey::new(key.expect("the key is 32 bytes"))
+    }
+
+    /// Encrypts the OIDC client secret for the database, as base64 of a random
+    /// nonce and the ciphertext.
+    pub fn seal_secret(&self, plain: &str) -> String {
+        let mut nonce = [0u8; NONCE_LEN];
+        getrandom::fill(&mut nonce).expect("the OS random source failed");
+        let mut data = plain.as_bytes().to_vec();
+        self.secret_box()
+            .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut data)
+            .expect("a client secret is far below the size limit");
+        B64.encode([&nonce[..], &data].concat())
+    }
+
+    /// `None` if it was sealed with another secret key, or changed since.
+    pub fn open_secret(&self, sealed: &str) -> Option<String> {
+        let raw = B64.decode(sealed).ok()?;
+        let (nonce, data) = raw.split_at_checked(NONCE_LEN)?;
+        let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut data = data.to_vec();
+        let plain = self
+            .secret_box()
+            .open_in_place(nonce, Aad::empty(), &mut data)
+            .ok()?;
+        String::from_utf8(plain.to_vec()).ok()
     }
 
     fn mac(&self, msg: &str) -> [u8; 32] {
@@ -143,16 +182,17 @@ impl Session {
         };
         (session.expires > now).then_some(session)
     }
+}
 
-    pub fn csrf_matches(&self, sent: &str) -> bool {
-        !sent.is_empty() && bool::from(self.csrf.as_bytes().ct_eq(sent.as_bytes()))
-    }
+/// Whether a request carries its session's CSRF token.
+pub fn csrf_matches(csrf: &str, sent: &str) -> bool {
+    !sent.is_empty() && bool::from(csrf.as_bytes().ct_eq(sent.as_bytes()))
 }
 
 /// `Set-Cookie` for a signed-in session.
-pub fn set_cookie(value: &str, secure: bool) -> String {
+pub fn set_cookie(value: &str, max_age: i64, secure: bool) -> String {
     format!(
-        "{COOKIE_NAME}={value}; Path=/; Max-Age={SESSION_SECONDS}; HttpOnly; SameSite=Lax{}",
+        "{COOKIE_NAME}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{}",
         if secure { "; Secure" } else { "" }
     )
 }
@@ -169,13 +209,18 @@ pub fn clear_cookie(secure: bool) -> String {
 /// More than one can arrive (a cookie set for a parent domain or another
 /// path); the caller takes the first that verifies.
 pub fn cookie_values(headers: &axum::http::HeaderMap) -> Vec<&str> {
+    cookies_named(headers, COOKIE_NAME)
+}
+
+/// Every value of the cookie `name`, in order.
+pub fn cookies_named<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Vec<&'a str> {
     headers
         .get_all(axum::http::header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|c| c.trim().split_once('='))
-        .filter(|(k, _)| *k == COOKIE_NAME)
+        .filter(|(k, _)| *k == name)
         .map(|(_, v)| v)
         .collect()
 }
@@ -234,11 +279,26 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_secret_opens_with_the_same_key_only() {
+        let k = Keys::new("0123456789abcdef");
+        let sealed = k.seal_secret("päss wörd");
+        assert_eq!(k.open_secret(&sealed).as_deref(), Some("päss wörd"));
+        assert_ne!(sealed, k.seal_secret("päss wörd"), "a nonce was used twice");
+        assert_eq!(Keys::new("another-secret-key").open_secret(&sealed), None);
+        let mut raw = B64.decode(&sealed).unwrap();
+        raw[NONCE_LEN] ^= 1;
+        for bad in [B64.encode(raw), String::new(), "AAAA".into(), "päss".into()] {
+            assert_eq!(k.open_secret(&bad), None);
+        }
+    }
+
+    #[test]
     fn csrf_compare() {
         let s = Session::new(1, "h", 0);
-        assert!(s.csrf_matches(&s.csrf.clone()));
-        assert!(!s.csrf_matches(""));
-        assert!(!s.csrf_matches("nope"));
+        assert!(csrf_matches(&s.csrf, &s.csrf));
+        assert!(!csrf_matches(&s.csrf, ""));
+        assert!(!csrf_matches("", ""));
+        assert!(!csrf_matches(&s.csrf, "nope"));
         assert_eq!(s.csrf.len(), 43);
     }
 
@@ -253,9 +313,10 @@ mod tests {
 
     #[test]
     fn cookie_flags() {
-        let c = set_cookie("v", false);
+        let c = set_cookie("v", 60, false);
         assert!(c.contains("HttpOnly") && c.contains("SameSite=Lax") && !c.contains("Secure"));
-        assert!(set_cookie("v", true).ends_with("; Secure"));
+        assert!(c.contains("Max-Age=60;"));
+        assert!(set_cookie("v", 60, true).ends_with("; Secure"));
         assert!(clear_cookie(false).contains("Max-Age=0"));
     }
 }

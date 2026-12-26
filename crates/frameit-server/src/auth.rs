@@ -1,9 +1,11 @@
 //! Admin authentication: the [`Admin`] extractor every admin handler takes,
 //! and the `/api/auth/*` routes.
 //!
-//! Two credentials prove an admin:
+//! Three credentials prove an admin:
 //! - the signed session cookie ([`crate::session`]), after a password login;
-//!   every non-GET request on it must also carry `X-CSRF-Token`;
+//! - the same cookie after a sign-in through an OpenID Connect provider
+//!   ([`crate::oidc`]). On both, every non-GET request must also carry
+//!   `X-CSRF-Token`;
 //! - an API token, `Authorization: Bearer <token>` ([`crate::api_tokens`]).
 //!   Full admin scope, and exempt from CSRF: a browser never attaches it on
 //!   its own, so a cross-site page can't make a request carrying it.
@@ -27,6 +29,7 @@ use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::net::ClientIp;
+use crate::oidc::{self, OidcSession};
 use crate::password::{self, Verdict};
 use crate::session::{self, CSRF_HEADER, Session};
 use crate::state::AppState;
@@ -53,6 +56,7 @@ pub enum Via {
         username: String,
         password_hash: String,
     },
+    Oidc(OidcSession),
     ApiToken {
         id: i64,
     },
@@ -87,15 +91,38 @@ struct UserRow {
     password_hash: String,
 }
 
-/// The admin behind the request's session cookie, if any cookie verifies and
-/// still matches its user's current password hash.
-async fn session_admin(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> ApiResult<Option<(Session, UserRow)>> {
+/// Who a session cookie stands for.
+enum SignedIn {
+    Password(Session, UserRow),
+    Oidc(OidcSession),
+}
+
+impl SignedIn {
+    fn csrf(&self) -> &str {
+        match self {
+            Self::Password(s, _) => &s.csrf,
+            Self::Oidc(s) => &s.csrf,
+        }
+    }
+
+    fn user(&self) -> Value {
+        match self {
+            Self::Password(_, u) => user_json(u.id, &u.username),
+            Self::Oidc(s) => oidc_user_json(s),
+        }
+    }
+}
+
+/// The admin behind the request's session cookie, if any cookie verifies and is
+/// still good: a password session matches its user's current password hash, an
+/// OIDC session the current settings.
+async fn session_admin(state: &AppState, headers: &HeaderMap) -> ApiResult<Option<SignedIn>> {
     let t = now();
     for value in session::cookie_values(headers) {
         let Some(s) = Session::decode(value, &state.keys, t) else {
+            if let Some(s) = oidc::session_for(state, value).await? {
+                return Ok(Some(SignedIn::Oidc(s)));
+            }
             continue;
         };
         let user: Option<UserRow> =
@@ -106,7 +133,7 @@ async fn session_admin(
         if let Some(u) = user
             && session::password_fingerprint(&u.password_hash) == s.fingerprint
         {
-            return Ok(Some((s, u)));
+            return Ok(Some(SignedIn::Password(s, u)));
         }
     }
     Ok(None)
@@ -124,7 +151,7 @@ impl FromRequestParts<AppState> for Admin {
                 None => Err(unauthorized()),
             };
         }
-        let Some((session, user)) = session_admin(state, &parts.headers).await? else {
+        let Some(admin) = session_admin(state, &parts.headers).await? else {
             return Err(unauthorized());
         };
         if !is_safe_method(&parts.method) {
@@ -133,7 +160,7 @@ impl FromRequestParts<AppState> for Admin {
                 .get(CSRF_HEADER)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            if !session.csrf_matches(sent) {
+            if !session::csrf_matches(admin.csrf(), sent) {
                 tracing::warn!(
                     "[security] CSRF rejection on {} {}",
                     parts.method,
@@ -142,13 +169,15 @@ impl FromRequestParts<AppState> for Admin {
                 return Err(csrf_rejected());
             }
         }
-        Ok(Self {
-            via: Via::Session {
+        let via = match admin {
+            SignedIn::Password(session, user) => Via::Session {
                 session,
                 username: user.username,
                 password_hash: user.password_hash,
             },
-        })
+            SignedIn::Oidc(s) => Via::Oidc(s),
+        };
+        Ok(Self { via })
     }
 }
 
@@ -204,7 +233,11 @@ fn dummy_hash() -> &'static str {
 // ── Responses ───────────────────────────────────────────────────────────────
 
 fn signed_in(state: &AppState, status: StatusCode, s: &Session, user: Value) -> Response {
-    let cookie = session::set_cookie(&s.encode(&state.keys), state.config.force_https);
+    let cookie = session::set_cookie(
+        &s.encode(&state.keys),
+        session::SESSION_SECONDS,
+        state.config.force_https,
+    );
     let mut resp = (status, Json(json!({ "user": user, "csrf": s.csrf }))).into_response();
     if let Ok(v) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
@@ -213,7 +246,12 @@ fn signed_in(state: &AppState, status: StatusCode, s: &Session, user: Value) -> 
 }
 
 fn user_json(id: i64, username: &str) -> Value {
-    json!({ "id": id, "username": username })
+    json!({ "id": id, "username": username, "sso": false })
+}
+
+/// There is no account behind an OIDC session, so there is no id either.
+fn oidc_user_json(s: &OidcSession) -> Value {
+    json!({ "id": null, "username": s.name, "sso": true })
 }
 
 fn check_new_password(pw: &str, field: &str) -> ApiResult<()> {
@@ -239,18 +277,19 @@ async fn admin_count(state: &AppState) -> ApiResult<i64> {
 // ── Routes ──────────────────────────────────────────────────────────────────
 
 /// `GET /api/auth/session` (public): whether setup is needed, who is signed
-/// in, and this session's CSRF token. Looks at the cookie only; an API token
-/// client has no use for a CSRF token.
+/// in, this session's CSRF token, and the button of the sign-in provider
+/// while that is on. Looks at the cookie only; an API token client has no use
+/// for a CSRF token.
 pub async fn get_session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     let setup_required = admin_count(&state).await? == 0;
-    let body = match session_admin(&state, &headers).await? {
-        Some((s, u)) => json!({
-            "setup_required": setup_required,
-            "user": user_json(u.id, &u.username),
-            "csrf": s.csrf,
-        }),
-        None => json!({ "setup_required": setup_required, "user": null, "csrf": null }),
-    };
+    let admin = session_admin(&state, &headers).await?;
+    let sso = oidc::Config::load(&state.db.read).await?;
+    let body = json!({
+        "setup_required": setup_required,
+        "user": admin.as_ref().map(SignedIn::user),
+        "csrf": admin.as_ref().map(SignedIn::csrf),
+        "sso": sso.map(|c| c.button()),
+    });
     Ok(Json(body).into_response())
 }
 
@@ -390,13 +429,17 @@ pub async fn login(
 }
 
 /// `POST /api/auth/logout`: clears the cookie in this browser. Other sessions
-/// stay valid; changing the password ends them all.
-pub async fn logout(_admin: Admin, State(state): State<AppState>) -> Response {
+/// stay valid; changing the password ends them all. An OIDC session is over for
+/// good, but its person stays signed in at the provider.
+pub async fn logout(admin: Admin, State(state): State<AppState>) -> ApiResult<Response> {
+    if let Via::Oidc(s) = &admin.via {
+        oidc::end(&state.db.write, &s.token_hash).await?;
+    }
     let mut resp = Json(json!({ "ok": true })).into_response();
     if let Ok(v) = HeaderValue::from_str(&session::clear_cookie(state.config.force_https)) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
-    resp
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
@@ -407,23 +450,47 @@ pub struct PasswordBody {
 
 /// `POST /api/auth/password`: needs the current password, and a session (an
 /// API token has full admin scope, but isn't a person's password login, so it
-/// can't change one). Every other session ends; this one gets a new cookie.
+/// can't change one). Every other session ends, those from the OIDC provider
+/// too; this one gets a new cookie.
+///
+/// From an OIDC session it changes the password of the one local admin, on the
+/// same condition: the current password. Being let in by the provider is not a
+/// way to reset it.
 pub async fn change_password(
     admin: Admin,
     State(state): State<AppState>,
     ClientIp(key): ClientIp,
     ApiJson(body): ApiJson<PasswordBody>,
 ) -> ApiResult<Response> {
-    let Via::Session {
-        session,
-        username,
-        password_hash,
-    } = admin.via
-    else {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "sign in with a password to change it",
-        ));
+    let (user, oidc_session) = match admin.via {
+        Via::Session {
+            session,
+            username,
+            password_hash,
+        } => {
+            let id = session.user_id;
+            let user = UserRow {
+                id,
+                username,
+                password_hash,
+            };
+            (user, None)
+        }
+        Via::Oidc(s) => {
+            // Setup makes exactly one.
+            let user = sqlx::query_as(
+                "SELECT id, username, password_hash FROM admin_user ORDER BY id LIMIT 1",
+            )
+            .fetch_one(&state.db.read)
+            .await?;
+            (user, Some(s))
+        }
+        Via::ApiToken { .. } => {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "sign in with a password to change it",
+            ));
+        }
     };
     // A stolen session must not get unlimited guesses at the password.
     if let Err(secs) = state.throttle.begin(&key) {
@@ -432,7 +499,7 @@ pub async fn change_password(
         return Err(e);
     }
     let matched = body.current.len() <= MAX_PASSWORD_LENGTH
-        && verify_blocking(&state, body.current, Some(password_hash.clone()))
+        && verify_blocking(&state, body.current, Some(user.password_hash.clone()))
             .await?
             .matched();
     if !matched {
@@ -441,12 +508,13 @@ pub async fn change_password(
     state.throttle.clear(&key);
     check_new_password(&body.new, "new password")?;
     let new_hash = hash_blocking(&state, body.new).await?;
+    let mut tx = state.db.write.begin().await?;
     let done =
         sqlx::query("UPDATE admin_user SET password_hash = ? WHERE id = ? AND password_hash = ?")
             .bind(&new_hash)
-            .bind(session.user_id)
-            .bind(&password_hash)
-            .execute(&state.db.write)
+            .bind(user.id)
+            .bind(&user.password_hash)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
     if done != 1 {
@@ -455,13 +523,23 @@ pub async fn change_password(
             "the password was changed meanwhile; sign in again",
         ));
     }
-    tracing::info!("[security] password changed for {username:?}; other sessions ended");
-    let s = Session::new(session.user_id, &new_hash, now());
+    let keep = oidc_session.as_ref().map(|s| s.token_hash.as_str());
+    oidc::end_others(&mut *tx, keep).await?;
+    tx.commit().await?;
+    tracing::info!(
+        "[security] password changed for {:?}; other sessions ended",
+        user.username
+    );
+    // This session isn't bound to the password, so its cookie stays as it is.
+    if let Some(s) = oidc_session {
+        return Ok(Json(json!({ "user": oidc_user_json(&s), "csrf": s.csrf })).into_response());
+    }
+    let s = Session::new(user.id, &new_hash, now());
     Ok(signed_in(
         &state,
         StatusCode::OK,
         &s,
-        user_json(session.user_id, &username),
+        user_json(user.id, &user.username),
     ))
 }
 

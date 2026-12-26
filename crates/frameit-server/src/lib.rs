@@ -26,6 +26,7 @@ pub mod maintenance;
 pub mod media;
 pub mod net;
 pub mod now_playing;
+pub mod oidc;
 pub mod password;
 pub mod posters;
 pub mod releases;
