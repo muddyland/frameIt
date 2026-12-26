@@ -49,6 +49,10 @@ are embedded in the binary with `sqlx::migrate!`, and run at start.
 Servers that start on one `DATA_DIR` at the same time, as when a container is
 replaced, take turns: each holds a lock on `DATA_DIR/.startup.lock` until its
 database is open (see `src/startup_lock.rs`).
+`secret.key` is made before that and settles it by itself: the key is linked into
+place complete, and only if there is no such file. An empty `secret.key` is
+filled in place, under a lock on that file. A server that comes second uses the
+key it finds.
 
 Queries are plain `sqlx::query`/`query_as` with `FromRow`, not the `query!`
 macros: those need a live database or a committed `.sqlx/` cache at compile

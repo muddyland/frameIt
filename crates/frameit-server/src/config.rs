@@ -6,12 +6,16 @@
 //! is documented in `crates/frameit-server/README.md`.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
 use std::net::SocketAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use nix::fcntl::{Flock, FlockArg};
+
+use crate::upload::TempFile;
 
 pub const DEFAULT_BIND: &str = "0.0.0.0:5000";
 const DEFAULT_DATA_DIR: &str = "./config";
@@ -220,37 +224,103 @@ fn flag(get: &impl Fn(&str) -> Option<String>, key: &str) -> Result<bool, Config
 /// default umask, so an existing key is tightened in place rather than
 /// regenerated (rotating it would log every admin out and change every frame
 /// token on upgrade).
+///
+/// Servers that start together all get the key that is on disk. This runs
+/// before [`StartupLock`](crate::startup_lock::StartupLock) is taken, so it
+/// has to settle that by itself: a key never replaces a file that has one.
 pub fn read_or_create_secret_key(path: &Path) -> io::Result<String> {
-    if path.exists() {
-        let mode = fs::metadata(path)?.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-            tracing::warn!(
-                "[security] tightened permissions on {} (was {mode:o})",
-                path.display()
-            );
-        }
-        let existing = fs::read_to_string(path)?;
-        let existing = existing.trim();
-        if !existing.is_empty() {
-            return Ok(existing.to_owned());
-        }
+    if let Some(key) = existing_key(path)? {
+        return Ok(key);
     }
-    let mut raw = [0u8; 32];
-    getrandom::fill(&mut raw).map_err(|e| io::Error::other(e.to_string()))?;
-    let value = hex(&raw);
-    let mut file = OpenOptions::new()
+    let value = random_hex::<32>()?;
+    if link_new_key(path, &value)? {
+        return Ok(value);
+    }
+
+    // The name is taken: by the key of a server that was faster, by an empty
+    // file, or by a link to a file that doesn't exist yet. Or the file system
+    // has no hard links. The first to get the lock fills the file, the others
+    // find its key. Filled in place: a file that is a mount of its own can't be
+    // renamed over, and removing it could remove another server's key.
+    let file = OpenOptions::new()
+        .read(true)
         .write(true)
         .create(true)
-        .truncate(true)
+        .truncate(false)
         .mode(0o600)
         .open(path)?;
-    // `mode` only applies when the file is created; an empty file that
-    // already existed keeps its old mode unless it is set explicitly.
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let mut file = lock(file, FlockArg::LockExclusive)?;
+    if let Some(key) = read_key(&mut file)? {
+        return Ok(key);
+    }
+    file.set_len(0)?;
+    file.rewind()?;
     file.write_all(value.as_bytes())?;
     file.sync_all()?;
     Ok(value)
+}
+
+/// The key in the file at `path`, whose permissions are tightened. `None` if
+/// there is no file or no key in it.
+fn existing_key(path: &Path) -> io::Result<Option<String>> {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mode = file.metadata()?.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        tracing::warn!(
+            "[security] tightened permissions on {} (was {mode:o})",
+            path.display()
+        );
+    }
+    // Shared, so that it works on a key file that is read-only. Another server
+    // may be filling an empty one: without the lock, half a key can be read.
+    let mut file = lock(file, FlockArg::LockShared)?;
+    read_key(&mut file)
+}
+
+fn lock(file: File, how: FlockArg) -> io::Result<Flock<File>> {
+    Flock::lock(file, how).map_err(|(_, e)| e.into())
+}
+
+fn read_key(file: &mut File) -> io::Result<Option<String>> {
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let key = text.trim();
+    Ok((!key.is_empty()).then(|| key.to_owned()))
+}
+
+/// Puts `value` at `path` unless something has that name, complete from the
+/// moment it is visible. False if it couldn't be linked, for whatever reason.
+fn link_new_key(path: &Path, value: &str) -> io::Result<bool> {
+    // Not the process id: servers in two containers can have the same one.
+    let tmp = path.with_file_name(format!(".secret.key.{}", random_hex::<8>()?));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let tmp = TempFile::new(tmp);
+    file.write_all(value.as_bytes())?;
+    file.sync_all()?;
+    if fs::hard_link(tmp.path(), path).is_err() {
+        return Ok(false);
+    }
+    // The sync above was before the file had this name.
+    let dir = path.parent().unwrap_or(Path::new("."));
+    if let Err(e) = File::open(dir).and_then(|dir| dir.sync_all()) {
+        tracing::warn!("could not sync {}: {e}", dir.display());
+    }
+    Ok(true)
+}
+
+fn random_hex<const N: usize>() -> io::Result<String> {
+    let mut raw = [0u8; N];
+    getrandom::fill(&mut raw).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(hex(&raw))
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -292,6 +362,8 @@ pub fn parse_bind(value: Option<&str>) -> Result<SocketAddr, String> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::Barrier;
+    use std::thread;
 
     fn load(dir: &Path, vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
         let mut env: HashMap<String, String> = [
@@ -417,5 +489,85 @@ mod tests {
         assert_eq!(k.len(), 64);
         assert_eq!(fs::read_to_string(&path).unwrap(), k);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    /// Two servers that call it at the same moment, 200 times, with `before` as
+    /// the key file's content.
+    fn two_servers_get_one_key(before: Option<&str>) {
+        let mut differ = 0;
+        for _ in 0..200 {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("secret.key");
+            if let Some(text) = before {
+                fs::write(&path, text).unwrap();
+            }
+            let barrier = Barrier::new(2);
+            let server = || {
+                barrier.wait();
+                read_or_create_secret_key(&path).unwrap()
+            };
+            let (a, b) = thread::scope(|s| {
+                let (a, b) = (s.spawn(server), s.spawn(server));
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            let on_disk = fs::read_to_string(&path).unwrap();
+            assert_eq!(on_disk.len(), 64, "{on_disk:?}");
+            differ += usize::from(a != on_disk || b != on_disk);
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+            let files = fs::read_dir(tmp.path()).unwrap().count();
+            assert_eq!(files, 1, "left a temporary file");
+        }
+        assert_eq!(differ, 0, "rounds with a key that isn't on disk, of 200");
+    }
+
+    #[test]
+    fn servers_started_together_use_one_key() {
+        two_servers_get_one_key(None);
+    }
+
+    #[test]
+    fn servers_started_together_fill_an_empty_key_file_once() {
+        two_servers_get_one_key(Some(""));
+        two_servers_get_one_key(Some("  \n"));
+    }
+
+    #[test]
+    fn a_key_that_is_being_written_is_read_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("secret.key");
+        // The other server, halfway through filling an empty file.
+        let mut file = lock(File::create(&path).unwrap(), FlockArg::LockExclusive).unwrap();
+        file.write_all(b"dead").unwrap();
+        let key = thread::scope(|s| {
+            let server = s.spawn(|| read_or_create_secret_key(&path).unwrap());
+            thread::sleep(Duration::from_millis(200));
+            file.write_all(b"beef").unwrap();
+            drop(file);
+            server.join().unwrap()
+        });
+        assert_eq!(key, "deadbeef");
+    }
+
+    #[test]
+    fn a_key_after_blanks_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("secret.key");
+        fs::write(&path, "\n deadbeef\n").unwrap();
+        assert_eq!(read_or_create_secret_key(&path).unwrap(), "deadbeef");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "\n deadbeef\n");
+    }
+
+    #[test]
+    fn a_link_to_a_missing_key_file_is_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, target) = (tmp.path().join("secret.key"), tmp.path().join("elsewhere"));
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let k = read_or_create_secret_key(&path).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), k);
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert_eq!(read_or_create_secret_key(&path).unwrap(), k);
     }
 }

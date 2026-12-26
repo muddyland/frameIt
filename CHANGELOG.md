@@ -11,6 +11,10 @@ any more: going back needs that copy.
 - Single sign-on with an OpenID Connect provider, set up under **Settings → Single sign-on** (see [Single sign-on](README.md#single-sign-on) in the README). It is off by default, and nobody gets in until you allow a user or a group. Everybody you allow is an administrator. The password keeps working
 - `SSL_CERT_FILE` names CA certificates to trust besides the public ones, for a provider behind a private CA
 
+### Fixed
+
+- Two servers started together on an empty `config` directory use the same `secret.key`. Each could make its own, and admin sessions and frame tokens from the one that was overwritten stopped working at the next restart
+
 ## 2.0.0 — Rust server, Vue web app, Rust agent
 
 **Operator action:** upgrading from v1 needs the v2 installer run on every Pi
