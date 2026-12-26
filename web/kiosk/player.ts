@@ -26,6 +26,8 @@ export const WATCHDOG_GRACE_SECONDS = 20;
 export const UNKNOWN_LENGTH_SECONDS = 900;
 /** The watchdog for a player that doesn't load at all, such as YouTube without internet access. */
 export const LOAD_SECONDS = 60;
+/** In a preview, how long a trailer that isn't cached shows its picture. */
+export const PREVIEW_STILL_SECONDS = 15;
 /** With nothing to show, look again at least this often: the first poster should not take a day to appear. */
 export const EMPTY_SECONDS = 60;
 /** Between attempts to read `/next`. A connection that comes back ends the wait. */

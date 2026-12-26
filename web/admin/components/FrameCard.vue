@@ -2,6 +2,7 @@
 import {
   Clock,
   Cpu,
+  Eye,
   Film,
   Gauge,
   MoreVertical,
@@ -42,6 +43,9 @@ const refreshing = ref(false);
 const status = computed(() => frameStatus(frame, now));
 const agent = computed(() => agentStatus(frame));
 const name = computed(() => frameName(frame));
+
+/** The kiosk page without the frame's token: the browser's own session opens it as a preview. */
+const previewUrl = computed(() => `/kiosk/?frame=${frame.id}`);
 
 const FRAME_DOT = { online: 'ok', offline: 'danger', never: 'idle' } as const;
 const FRAME_TEXT = { online: 'Online', offline: 'Offline', never: 'Never seen' };
@@ -224,6 +228,18 @@ function pickReenroll() {
           />
           Configure
         </UiButton>
+        <UiButton
+          :href="previewUrl"
+          title="Preview in a new tab"
+          :aria-label="`Preview ${name}`"
+          data-test="frame-preview"
+        >
+          <Eye
+            :size="16"
+            aria-hidden="true"
+          />
+          Preview
+        </UiButton>
       </div>
       <template v-else>
         <div class="buttons">
@@ -251,6 +267,17 @@ function pickReenroll() {
           </UiButton>
         </div>
         <div class="buttons icons">
+          <UiButton
+            :href="previewUrl"
+            title="Preview in a new tab"
+            :aria-label="`Preview ${name}`"
+            data-test="frame-preview"
+          >
+            <Eye
+              :size="16"
+              aria-hidden="true"
+            />
+          </UiButton>
           <UiButton
             :busy="skipping"
             :disabled="pinned"
@@ -433,6 +460,7 @@ h2 {
 
 .buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 

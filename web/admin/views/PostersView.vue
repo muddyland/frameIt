@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Pencil, RotateCw, Trash2, Upload } from '@lucide/vue';
+import { Eye, Pencil, RotateCw, Trash2, Upload } from '@lucide/vue';
 import { computed, onMounted, ref } from 'vue';
 
+import PreviewDialog from '../components/PreviewDialog.vue';
 import ThumbImage from '../components/ThumbImage.vue';
 import UiBadge from '../components/ui/UiBadge.vue';
 import UiButton from '../components/ui/UiButton.vue';
@@ -10,6 +11,7 @@ import UiField from '../components/ui/UiField.vue';
 import UiToggle from '../components/ui/UiToggle.vue';
 import type { Poster } from '../api/types';
 import { useInlineEdit } from '../inlineEdit';
+import { posterPreview, type PreviewItem } from '../preview';
 import { useConfirmStore } from '../stores/confirm';
 import { usePostersStore } from '../stores/posters';
 import { useToastStore } from '../stores/toasts';
@@ -57,6 +59,10 @@ function titleText(t: string | null): string {
   if (t === '') return '(blank)';
   return t;
 }
+
+// ── Preview ────────────────────────────────────────────────────────────────
+
+const preview = ref<PreviewItem | null>(null);
 
 // ── Active toggle ──────────────────────────────────────────────────────────
 // The switch is controlled: it shows the server's value, and a failed PATCH
@@ -431,16 +437,23 @@ async function onDragEnd(event: DragEvent) {
         @dragover="onDragOver($event, p)"
         @dragend="onDragEnd"
       >
-        <ThumbImage
-          :key="p.url"
-          :src="p.url"
-          class="poster-img"
+        <!-- Not a button: Firefox starts no drag from one. The eye below is. -->
+        <div
+          class="poster-open"
+          data-test="poster-image"
+          @click="preview = posterPreview(p)"
         >
-          <span
-            class="poster-img poster-img-fallback"
-            aria-hidden="true"
-          >?</span>
-        </ThumbImage>
+          <ThumbImage
+            :key="p.url"
+            :src="p.url"
+            class="poster-img"
+          >
+            <span
+              class="poster-img poster-img-fallback"
+              aria-hidden="true"
+            >?</span>
+          </ThumbImage>
+        </div>
         <form
           v-if="editingId === p.id"
           :id="formId"
@@ -526,6 +539,17 @@ async function onDragEnd(event: DragEvent) {
             />
             <div class="poster-buttons">
               <UiButton
+                title="View the whole poster"
+                :aria-label="`View ${posterLabel(p)}`"
+                data-test="view"
+                @click="preview = posterPreview(p)"
+              >
+                <Eye
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </UiButton>
+              <UiButton
                 :id="buttonId(p.id)"
                 :aria-label="`Edit ${posterLabel(p)}`"
                 data-test="edit"
@@ -553,6 +577,11 @@ async function onDragEnd(event: DragEvent) {
       </div>
     </div>
   </template>
+
+  <PreviewDialog
+    :item="preview"
+    @close="preview = null"
+  />
 </template>
 
 <style scoped>
@@ -657,6 +686,10 @@ async function onDragEnd(event: DragEvent) {
 
 .poster-card.dragging {
   opacity: 0.5;
+}
+
+.poster-open {
+  cursor: zoom-in;
 }
 
 .poster-img {

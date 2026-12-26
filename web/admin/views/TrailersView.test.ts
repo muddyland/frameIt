@@ -431,3 +431,25 @@ describe('trailers page', () => {
     expect(loads.length).toBeGreaterThanOrEqual(2);
   }, 15_000);
 });
+
+describe('trailer preview', () => {
+  it('plays the cached video, and removes it when the dialog closes', async () => {
+    await open();
+    await row(0).get('[data-test="play"]').trigger('click');
+    const dialog = wrapper.get('[data-test="preview-dialog"]');
+    expect((dialog.element as HTMLDialogElement).open).toBe(true);
+    const video = dialog.get('[data-test="preview-video"]');
+    expect(video.attributes('src')).toBe('/videos/dQw4w9WgXcQ.mp4');
+    expect(video.attributes()).toHaveProperty('controls');
+    await dialog.get('[aria-label="Close"]').trigger('click');
+    expect(wrapper.find('[data-test="preview-video"]').exists()).toBe(false);
+  });
+
+  it('links to YouTube while the video is not cached', async () => {
+    await open();
+    await row(1).get('[data-test="play"]').trigger('click');
+    expect(wrapper.find('[data-test="preview-video"]').exists()).toBe(false);
+    const note = wrapper.get('[data-test="preview-uncached"]');
+    expect(note.get('a').attributes('href')).toBe('https://youtu.be/other00000');
+  });
+});

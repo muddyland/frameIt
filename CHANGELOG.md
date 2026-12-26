@@ -14,6 +14,7 @@ agent can connect.
 - A new admin UI and kiosk page in Vue
 - A Rust agent: one static binary for arm64, armv7 and amd64. It dials out to the server over a WebSocket and listens on no port
 - API tokens for scripts and integrations. The Home Assistant integration (2.1.0 or newer) uses one instead of the admin password
+- **Preview** on every frame opens its kiosk page in a new tab. Posters open in full, and trailers play, from their libraries
 - **Re-enroll this frame**: reinstall a Pi and keep the frame's id, name and settings
 - v1's database is imported on the first start, without changing v1's file. `import-legacy --dry-run` shows what would be imported
 
@@ -29,7 +30,7 @@ agent can connect.
 - The Python server and agent. Their last commit is `f444a2f`
 - Port 5001 on the Pi
 - The strict-mode switches: agent and frame credentials are always required
-- Preview frames made with `?bypass_install=1`
+- Preview frames made with `?bypass_install=1`. **Preview** replaces them, without adding a frame
 - The **Frame Command Poll** setting
 
 ### Security
