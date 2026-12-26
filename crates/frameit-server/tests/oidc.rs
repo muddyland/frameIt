@@ -584,7 +584,10 @@ async fn a_client_id_changed_while_the_token_request_is_under_way_refuses() {
     };
     let (r, ()) = tokio::join!(callback, change);
     assert_refused(&r, "denied");
-    assert_eq!(rig.server.count("SELECT COUNT(*) FROM oidc_session").await, 0);
+    assert_eq!(
+        rig.server.count("SELECT COUNT(*) FROM oidc_session").await,
+        0
+    );
 }
 
 #[tokio::test]
