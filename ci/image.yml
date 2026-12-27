@@ -189,17 +189,13 @@ build:image:
   after_script:
     - docker rm -fv smoke arm64 qemu kiosk >/dev/null 2>&1 || true
 
-# The branch build: the same image and smoke tests as build:image, but with a
-# job-level needs: [] so it starts at once, in parallel with the lint and
-# test stages. A needs: [] inside a rule does not do this (the job keeps
-# stage ordering), so the branch needs its own job. Its first rule keeps it
-# off main, where build:image above is the only build.
-build:image:branch:
-  extends: build:image
-  needs: []
+# The branch rule shared by build:image:branch and e2e: on a branch, run
+# only when the diff against main touches the stack or the end-to-end test.
+# Each job adds its own main rule around this reference, so the path list
+# lives in one place: e2e runs the image build:image:branch pushes, and a
+# path added here reaches both jobs at once.
+.branch_image_rules:
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      when: never
     - if: $CI_COMMIT_BRANCH
       changes:
         paths:
@@ -227,6 +223,19 @@ build:image:branch:
           - ci/ytdlp-requirements.txt
           - ci/zigbuild-requirements.txt
         compare_to: refs/heads/main
+
+# The branch build: the same image and smoke tests as build:image, but with a
+# job-level needs: [] so it starts at once, in parallel with the lint and
+# test stages. A needs: [] inside a rule does not do this (the job keeps
+# stage ordering), so the branch needs its own job. Its first rule keeps it
+# off main, where build:image above is the only build.
+build:image:branch:
+  extends: build:image
+  needs: []
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: never
+    - !reference [.branch_image_rules, rules]
 
 # yt-dlp is unpinned because YouTube breaks old versions, so a new one can also
 # break the image. This builds the image with today's yt-dlp (the job's Docker
