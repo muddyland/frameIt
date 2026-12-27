@@ -12,6 +12,10 @@
 # Every package source is a build arg (CARGO_SPARSE_MIRROR, NPM_CONFIG_REGISTRY,
 # PIP_INDEX_URL). Unset, the public registries apply, so the public mirror of
 # this repository builds as it is.
+#
+# What takes long has a layer of its own, before anything that changes with
+# every commit: packages, tools, compiled dependencies. A builder that keeps its
+# layers, or gets them from a registry as in ci/cached_build.sh, reuses those.
 
 # Keep RUST_IMAGE in step with rust-toolchain.toml and ci/rust.yml.
 ARG RUST_IMAGE=rust:1.100.1-slim-trixie
@@ -35,20 +39,27 @@ RUN if [ -z "${NPM_CONFIG_REGISTRY:-}" ]; then unset NPM_CONFIG_REGISTRY; fi; \
 COPY web/ ./
 RUN npm run build
 
-# ── rust: server for amd64 and arm64, agent for amd64, arm64 and armv7 ──────
-FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS rust
-ARG PIP_INDEX_URL
-# Optional sparse crates.io mirror ("sparse+https://.../"). Empty means crates.io.
-ARG CARGO_SPARSE_MIRROR=""
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3-pip \
- && rm -rf /var/lib/apt/lists/*
+# ── zigbuild: the cross linker ──────────────────────────────────────────────
 # Zig is the cross linker and C compiler for every target (ring and friends
 # compile C), so no per-target GCC toolchains are needed. Hash-pinned.
+#
+# In a stage of its own, because only pip needs Python. The rust stage copies the
+# files, and a copy is reused for as long as they are the same: a new Python image
+# doesn't cost the compiled dependencies. Hence --no-compile: a .pyc holds the time
+# of the install.
+FROM --platform=$BUILDPLATFORM ${PYTHON_BUILDER_IMAGE} AS zigbuild
+ARG PIP_INDEX_URL
 COPY ci/zigbuild-requirements.txt /tmp/zigbuild-requirements.txt
-RUN pip install --break-system-packages --no-cache-dir --require-hashes \
-      -r /tmp/zigbuild-requirements.txt \
- && cargo-zigbuild --version
+RUN pip install --no-cache-dir --no-compile --require-hashes --target /opt/zigbuild \
+      -r /tmp/zigbuild-requirements.txt
+
+# ── rust: server for amd64 and arm64, agent for amd64, arm64 and armv7 ──────
+FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS rust
+# Optional sparse crates.io mirror ("sparse+https://.../"). Empty means crates.io.
+ARG CARGO_SPARSE_MIRROR=""
+COPY --from=zigbuild /opt/zigbuild /opt/zigbuild
+ENV PATH=/opt/zigbuild/bin:/opt/zigbuild/ziglang:$PATH
+RUN cargo-zigbuild --version && zig version
 RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
 # cargo has no environment variable for source replacement, so the mirror
 # (when there is one) is written to its config file, as ci/rust.yml does.
@@ -58,7 +69,35 @@ RUN if [ -n "$CARGO_SPARSE_MIRROR" ]; then \
     fi
 
 WORKDIR /src
+# The dependencies, compiled before any of our code is there: only what says which
+# crates are needed, with empty sources. A new crate in the workspace needs a line
+# here; without it, --locked stops the build.
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/frameit-agent/Cargo.toml ./crates/frameit-agent/
+COPY crates/frameit-proto/Cargo.toml ./crates/frameit-proto/
+COPY crates/frameit-server/Cargo.toml ./crates/frameit-server/
+# For both builds, this one and the real one. They need the same targets, packages
+# and profile, or the real one compiles the dependencies again. armv7 is
+# agent-only in both, for the reason in the real build below.
+ENV CROSS_TARGETS="x86_64-unknown-linux-musl:amd64 aarch64-unknown-linux-musl:arm64 armv7-unknown-linux-musleabihf:arm"
+# No cache mounts: what is in one doesn't get into the layer, so a new builder
+# would have to compile it all again.
+#
+# The empty crates go again, with what cargo built from them: it compares file
+# times, and a checkout can be older than this layer.
+RUN set -eu; \
+    for c in agent proto server; do mkdir "crates/frameit-$c/src"; touch "crates/frameit-$c/src/lib.rs"; done; \
+    for c in agent server; do echo 'fn main() {}' > "crates/frameit-$c/src/main.rs"; done; \
+    for t in $CROSS_TARGETS; do \
+      triple=${t%%:*}; arch=${t##*:}; \
+      if [ "$arch" = "arm" ]; then \
+        cargo zigbuild --release --locked --target "$triple" -p frameit-agent; \
+      else \
+        cargo zigbuild --release --locked --target "$triple" -p frameit-agent -p frameit-server; \
+      fi; \
+      cargo clean --release --locked --target "${t%%:*}" -p frameit-agent -p frameit-proto -p frameit-server; \
+    done; \
+    rm -r crates
 COPY crates ./crates
 # Before the server build: rust-embed bakes web/dist into the binary.
 COPY --from=web /src/web/dist ./web/dist
@@ -70,13 +109,13 @@ ARG GIT_SHA=""
 ARG AGENT_GIT_SHA=""
 # No TARGETARCH in this stage: it builds every architecture anyway, so a
 # two-platform image runs it once and both get the same agent files.
+# The target directory goes, because this layer is a new one with every commit and
+# only /out is read from it.
 ENV FRAMEIT_GIT_SHA=${GIT_SHA} \
     FRAMEIT_AGENT_GIT_SHA=${AGENT_GIT_SHA}
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    set -eu; \
+RUN set -eu; \
     mkdir -p /out/agent /out/server /out/empty; \
-    for t in x86_64-unknown-linux-musl:amd64 aarch64-unknown-linux-musl:arm64 armv7-unknown-linux-musleabihf:arm; do \
+    for t in $CROSS_TARGETS; do \
       triple=${t%%:*}; arch=${t##*:}; \
       if [ "$arch" = "arm" ]; then \
         # armv7 runs the agent only: the image itself is amd64 and arm64, \
@@ -91,7 +130,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     agent_version=$(cargo pkgid -p frameit-agent | sed 's/.*[#@]//'); \
     echo "${agent_version}+${AGENT_GIT_SHA:-unknown}" > /out/agent/VERSION; \
     cd /out/agent && sha256sum frameit-agent-linux-* > SHA256SUMS; \
-    cat VERSION SHA256SUMS; ls -l /out/agent /out/server
+    cat VERSION SHA256SUMS; ls -l /out/agent /out/server; \
+    rm -r /src/target
 
 # ── deno: the JavaScript runtime yt-dlp needs for YouTube ───────────────────
 # From npm, so it comes through the same registry as the web dependencies. The
@@ -154,7 +194,12 @@ ARG TARGETARCH
 # for a new system of that architecture: `apt-cache depends --recurse` would
 # also list every alternative, and packages that conflict (libsdl2 and
 # libsdl2-compat, jackd1 and jackd2) then overwrite each other's libraries.
+#
+# Another PACKAGES_OF installs them anew, with the security updates since: CI
+# passes the week.
+ARG PACKAGES_OF=""
 RUN set -eu; \
+    echo "packages of ${PACKAGES_OF:-today}"; \
     if [ "$TARGETARCH" = "$BUILDARCH" ]; then \
       apt-get update; \
       apt-get install -y --no-install-recommends init-system-helpers; \

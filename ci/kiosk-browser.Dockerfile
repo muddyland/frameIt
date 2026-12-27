@@ -2,7 +2,10 @@
 # Playwright's own download has no mirror and plays no H.264, which trailers are.
 FROM node:24-trixie-slim
 ARG NPM_CONFIG_REGISTRY
-RUN apt-get update \
+# Another value installs Chromium anew: CI passes the week, for the updates.
+ARG PACKAGES_OF=""
+RUN echo "packages of ${PACKAGES_OF:-today}" \
+ && apt-get update \
  && apt-get install -y --no-install-recommends chromium fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /smoke
