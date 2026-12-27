@@ -54,6 +54,9 @@
 
 build:image:
   extends: .image_base
+  # On main the image is the one people deploy, so it keeps waiting for the
+  # lint and test stages. On a branch it starts at once (needs: []), in
+  # parallel with them; e2e still needs this job.
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_BRANCH
@@ -82,6 +85,7 @@ build:image:
           - ci/ytdlp-requirements.txt
           - ci/zigbuild-requirements.txt
         compare_to: refs/heads/main
+      needs: []
   variables:
     IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
     PLATFORMS: linux/amd64,linux/arm64

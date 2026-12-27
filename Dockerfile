@@ -35,7 +35,7 @@ RUN if [ -z "${NPM_CONFIG_REGISTRY:-}" ]; then unset NPM_CONFIG_REGISTRY; fi; \
 COPY web/ ./
 RUN npm run build
 
-# ── rust: server and agent for amd64, arm64 and armv7 ───────────────────────
+# ── rust: server for amd64 and arm64, agent for amd64, arm64 and armv7 ──────
 FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS rust
 ARG PIP_INDEX_URL
 # Optional sparse crates.io mirror ("sparse+https://.../"). Empty means crates.io.
@@ -78,9 +78,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     mkdir -p /out/agent /out/server /out/empty; \
     for t in x86_64-unknown-linux-musl:amd64 aarch64-unknown-linux-musl:arm64 armv7-unknown-linux-musleabihf:arm; do \
       triple=${t%%:*}; arch=${t##*:}; \
-      cargo zigbuild --release --locked --target "$triple" -p frameit-agent -p frameit-server; \
+      if [ "$arch" = "arm" ]; then \
+        # armv7 runs the agent only: the image itself is amd64 and arm64, \
+        # and the deno and media stages refuse any other architecture. \
+        cargo zigbuild --release --locked --target "$triple" -p frameit-agent; \
+      else \
+        cargo zigbuild --release --locked --target "$triple" -p frameit-agent -p frameit-server; \
+        cp "target/$triple/release/frameit-server" "/out/server/frameit-server-linux-$arch"; \
+      fi; \
       cp "target/$triple/release/frameit-agent" "/out/agent/frameit-agent-linux-$arch"; \
-      cp "target/$triple/release/frameit-server" "/out/server/frameit-server-linux-$arch"; \
     done; \
     agent_version=$(cargo pkgid -p frameit-agent | sed 's/.*[#@]//'); \
     echo "${agent_version}+${AGENT_GIT_SHA:-unknown}" > /out/agent/VERSION; \
