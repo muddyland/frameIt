@@ -5,43 +5,12 @@
 # whose diff against main touches the stack or this test.
 #
 # The image comes from build:image on main and build:image:branch on
-# branches (needs below), so this job never rebuilds it. Keep the path list
-# below identical to both jobs': exactly one of them runs on any given
-# pipeline, and e2e needs only the one that does (both are optional, since
-# the other is excluded by rules). Everything runs in Docker on the job's
-# dind daemon; the after_script removes the containers, the network and the
-# volumes.
-
-.e2e_rules:
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_BRANCH
-      changes:
-        paths:
-          - crates/**/*
-          - web/**/*
-          - Cargo.toml
-          - Cargo.lock
-          - rust-toolchain.toml
-          - .gitlab-ci.yml
-          - Dockerfile
-          - .dockerignore
-          - ci/cached_build.sh
-          - ci/cross_libs.py
-          - ci/e2e.yml
-          - ci/e2e_checks.py
-          - ci/e2e_kiosk.mjs
-          - ci/e2e_pi.sh
-          - ci/e2e_setup.py
-          - ci/e2e_test.sh
-          - ci/image.yml
-          - ci/kiosk-browser.Dockerfile
-          - ci/kiosk_seed.py
-          - ci/kiosk_smoke.mjs
-          - ci/smoke.py
-          - ci/ytdlp-requirements.txt
-          - ci/zigbuild-requirements.txt
-        compare_to: refs/heads/main
+# branches (needs below), so this job never rebuilds it. The branch rule
+# is .branch_image_rules in ci/image.yml, shared with build:image:branch:
+# exactly one of the two image jobs runs on any given pipeline, and e2e
+# needs only the one that does (both are optional, since the other is
+# excluded by rules). Everything runs in Docker on the job's dind daemon;
+# the after_script removes the containers, the network and the volumes.
 
 e2e:
   extends: .image_base
@@ -50,7 +19,9 @@ e2e:
   # at the current or an earlier stage, so an e2e job in `test` cannot need
   # a `build`-stage job.
   stage: build
-  rules: !reference [.e2e_rules, rules]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - !reference [.branch_image_rules, rules]
   # The image under test is the one build:image (main) or build:image:branch
   # (branches) pushed for this ref; exactly one of them runs, so both are
   # optional.
