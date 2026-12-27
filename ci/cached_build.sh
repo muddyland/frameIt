@@ -23,11 +23,11 @@ shift
 
 case "${CI_REGISTRY_IMAGE:+${LAYER_CACHE:-}}" in
     read | write)
-        ref=$CI_REGISTRY_IMAGE/cache:$name
+        ref=$CI_REGISTRY_IMAGE/cache-measure-74:$name
         set -- --cache-from "type=registry,ref=$ref" "$@"
         # CI_COMMIT_BRANCH, not CI_COMMIT_REF_NAME: a tag can be called "main" too.
         if [ "$LAYER_CACHE" = write ] && [ -n "${CI_COMMIT_BRANCH:-}" ] &&
-            [ "$CI_COMMIT_BRANCH" = "${CI_DEFAULT_BRANCH:-}" ]; then
+            [ "$CI_COMMIT_BRANCH" = issue-74-measure ]; then
             # mode=max: the stages before the last one are what takes long.
             set -- --cache-to "type=registry,ref=$ref,mode=max,image-manifest=true,oci-mediatypes=true,compression=zstd,ignore-error=true" "$@"
         fi
