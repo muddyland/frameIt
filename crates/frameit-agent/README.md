@@ -47,9 +47,10 @@ NetworkManager, which interrupts the network. A cable comes back by
 itself, with an address from DHCP: a static one in `dhcpcd.conf` isn't carried
 over. Wi-Fi doesn't: NetworkManager doesn't read `wpa_supplicant.conf`. So the
 installer stops before it changes anything or uses the token when such a Pi is
-only on Wi-Fi and NetworkManager has no Wi-Fi profile. Plug in a cable and run it
-again, then set up Wi-Fi with **Change WiFi** in the frame's agent panel or with
-`sudo nmtui` before you unplug it. Or install Bookworm or newer.
+only on Wi-Fi and NetworkManager has no Wi-Fi profile that connects by itself.
+Plug in a cable and run it again, then set up Wi-Fi with **Change WiFi** in the
+frame's agent panel or with `sudo nmtui` before you unplug it. Or install
+Bookworm or newer.
 
 Running it again is safe and needs a new token. To keep a frame's id and
 settings, create the token for that frame. On a Pi with a v1 install it stops

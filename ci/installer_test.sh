@@ -675,6 +675,18 @@ wifi_refused "NetworkManager has only a wired profile"
 printf '[connection]\nid=home\ntype=wifi\n\n[wifi]\nssid=home\n' >"$PROFILES/home.nmconnection"
 chmod 0644 "$PROFILES/home.nmconnection"
 wifi_refused "NetworkManager ignores a profile that others can read"
+chmod 0600 "$PROFILES/home.nmconnection"
+chown pi "$PROFILES/home.nmconnection"
+wifi_refused "NetworkManager ignores a profile that isn't root's"
+chown root "$PROFILES/home.nmconnection"
+for name in .home.nmconnection home.nmconnection~; do
+    mv "$PROFILES/home.nmconnection" "$PROFILES/$name"
+    wifi_refused "NetworkManager doesn't load $name"
+    mv "$PROFILES/$name" "$PROFILES/home.nmconnection"
+done
+sed -i 's/^type=wifi$/&\nautoconnect=false/' "$PROFILES/home.nmconnection"
+wifi_refused "the Wi-Fi profile doesn't connect by itself"
+sed -i '/^autoconnect=/d' "$PROFILES/home.nmconnection"
 
 wifi_installs() { # <why> <token> <default route>
     install_as_root FAKE_ROUTE="$3" -- --server "$BASE" --token "$2"
