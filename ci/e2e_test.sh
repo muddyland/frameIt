@@ -126,7 +126,7 @@ set -- -f "$HERE/kiosk-browser.Dockerfile" --build-arg SMOKE=e2e_kiosk.mjs
 if [[ -n "${NPM_CONFIG_REGISTRY:-}" ]]; then
     set -- "$@" --build-arg "NPM_CONFIG_REGISTRY=$NPM_CONFIG_REGISTRY"
 fi
-docker build "$@" --tag e2e-browser "$HERE" >/dev/null
+sh "$HERE/cached_build.sh" kiosk-browser "$@" --tag e2e-browser "$HERE" >/dev/null
 docker run --rm --network "container:$SERVER" \
     -e KIOSK_URL="$KIOSK_URL" -e API_TOKEN="$API" -e FRAME_ID="$FRAME" e2e-browser
 

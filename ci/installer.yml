@@ -28,7 +28,7 @@ installer:shellcheck:
     - shellcheck --version
     # One line: a plain scalar folds a "\" continuation into "\ " (an escaped
     # space), which the shell then glues onto the next file name.
-    - shellcheck crates/frameit-server/src/install.sh ci/installer_test.sh ci/e2e_test.sh ci/e2e_pi.sh
+    - shellcheck crates/frameit-server/src/install.sh ci/installer_test.sh ci/e2e_test.sh ci/e2e_pi.sh ci/cached_build.sh
 
 # The server and agent from this workspace, then a real install in the same
 # container: the Rust image is Debian trixie, like a current Raspberry Pi OS.
