@@ -54,38 +54,11 @@
 
 build:image:
   extends: .image_base
-  # On main the image is the one people deploy, so it keeps waiting for the
-  # lint and test stages. On a branch it starts at once (needs: []), in
-  # parallel with them; e2e still needs this job.
+  # Main only, and the image is the one people deploy, so this job keeps
+  # plain stage ordering: it waits for the lint and test stages. The branch
+  # build is build:image:branch below; e2e needs whichever of the two runs.
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_BRANCH
-      changes:
-        paths:
-          - crates/**/*
-          - web/**/*
-          - Cargo.toml
-          - Cargo.lock
-          - rust-toolchain.toml
-          - .gitlab-ci.yml
-          - Dockerfile
-          - .dockerignore
-          - ci/cross_libs.py
-          - ci/e2e.yml
-          - ci/e2e_checks.py
-          - ci/e2e_kiosk.mjs
-          - ci/e2e_pi.sh
-          - ci/e2e_setup.py
-          - ci/e2e_test.sh
-          - ci/image.yml
-          - ci/kiosk-browser.Dockerfile
-          - ci/kiosk_seed.py
-          - ci/kiosk_smoke.mjs
-          - ci/smoke.py
-          - ci/ytdlp-requirements.txt
-          - ci/zigbuild-requirements.txt
-        compare_to: refs/heads/main
-      needs: []
   variables:
     IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
     PLATFORMS: linux/amd64,linux/arm64
@@ -209,6 +182,44 @@ build:image:
       done
   after_script:
     - docker rm -fv smoke arm64 qemu kiosk >/dev/null 2>&1 || true
+
+# The branch build: the same image and smoke tests as build:image, but with a
+# job-level needs: [] so it starts at once, in parallel with the lint and
+# test stages. A needs: [] inside a rule does not do this (the job keeps
+# stage ordering), so the branch needs its own job. Its first rule keeps it
+# off main, where build:image above is the only build.
+build:image:branch:
+  extends: build:image
+  needs: []
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: never
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths:
+          - crates/**/*
+          - web/**/*
+          - Cargo.toml
+          - Cargo.lock
+          - rust-toolchain.toml
+          - .gitlab-ci.yml
+          - Dockerfile
+          - .dockerignore
+          - ci/cross_libs.py
+          - ci/e2e.yml
+          - ci/e2e_checks.py
+          - ci/e2e_kiosk.mjs
+          - ci/e2e_pi.sh
+          - ci/e2e_setup.py
+          - ci/e2e_test.sh
+          - ci/image.yml
+          - ci/kiosk-browser.Dockerfile
+          - ci/kiosk_seed.py
+          - ci/kiosk_smoke.mjs
+          - ci/smoke.py
+          - ci/ytdlp-requirements.txt
+          - ci/zigbuild-requirements.txt
+        compare_to: refs/heads/main
 
 # yt-dlp is unpinned because YouTube breaks old versions, so a new one can also
 # break the image. This builds the image with today's yt-dlp (the job's Docker
