@@ -53,7 +53,7 @@ COPY ci/zigbuild-requirements.txt /tmp/zigbuild-requirements.txt
 RUN pip install --no-cache-dir --no-compile --require-hashes --target /opt/zigbuild \
       -r /tmp/zigbuild-requirements.txt
 
-# ── rust: server and agent for amd64, arm64 and armv7 ───────────────────────
+# ── rust: server for amd64 and arm64, agent for amd64, arm64 and armv7 ──────
 FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS rust
 # Optional sparse crates.io mirror ("sparse+https://.../"). Empty means crates.io.
 ARG CARGO_SPARSE_MIRROR=""
@@ -77,7 +77,8 @@ COPY crates/frameit-agent/Cargo.toml ./crates/frameit-agent/
 COPY crates/frameit-proto/Cargo.toml ./crates/frameit-proto/
 COPY crates/frameit-server/Cargo.toml ./crates/frameit-server/
 # For both builds, this one and the real one. They need the same targets, packages
-# and profile, or the real one compiles the dependencies again.
+# and profile, or the real one compiles the dependencies again. armv7 is
+# agent-only in both, for the reason in the real build below.
 ENV CROSS_TARGETS="x86_64-unknown-linux-musl:amd64 aarch64-unknown-linux-musl:arm64 armv7-unknown-linux-musleabihf:arm"
 # No cache mounts: what is in one doesn't get into the layer, so a new builder
 # would have to compile it all again.
@@ -88,7 +89,12 @@ RUN set -eu; \
     for c in agent proto server; do mkdir "crates/frameit-$c/src"; touch "crates/frameit-$c/src/lib.rs"; done; \
     for c in agent server; do echo 'fn main() {}' > "crates/frameit-$c/src/main.rs"; done; \
     for t in $CROSS_TARGETS; do \
-      cargo zigbuild --release --locked --target "${t%%:*}" -p frameit-agent -p frameit-server; \
+      triple=${t%%:*}; arch=${t##*:}; \
+      if [ "$arch" = "arm" ]; then \
+        cargo zigbuild --release --locked --target "$triple" -p frameit-agent; \
+      else \
+        cargo zigbuild --release --locked --target "$triple" -p frameit-agent -p frameit-server; \
+      fi; \
       cargo clean --release --locked --target "${t%%:*}" -p frameit-agent -p frameit-proto -p frameit-server; \
     done; \
     rm -r crates
@@ -111,9 +117,15 @@ RUN set -eu; \
     mkdir -p /out/agent /out/server /out/empty; \
     for t in $CROSS_TARGETS; do \
       triple=${t%%:*}; arch=${t##*:}; \
-      cargo zigbuild --release --locked --target "$triple" -p frameit-agent -p frameit-server; \
+      if [ "$arch" = "arm" ]; then \
+        # armv7 runs the agent only: the image itself is amd64 and arm64, \
+        # and the deno and media stages refuse any other architecture. \
+        cargo zigbuild --release --locked --target "$triple" -p frameit-agent; \
+      else \
+        cargo zigbuild --release --locked --target "$triple" -p frameit-agent -p frameit-server; \
+        cp "target/$triple/release/frameit-server" "/out/server/frameit-server-linux-$arch"; \
+      fi; \
       cp "target/$triple/release/frameit-agent" "/out/agent/frameit-agent-linux-$arch"; \
-      cp "target/$triple/release/frameit-server" "/out/server/frameit-server-linux-$arch"; \
     done; \
     agent_version=$(cargo pkgid -p frameit-agent | sed 's/.*[#@]//'); \
     echo "${agent_version}+${AGENT_GIT_SHA:-unknown}" > /out/agent/VERSION; \

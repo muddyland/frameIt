@@ -4,10 +4,11 @@
 # and an agent.update to a rebuilt binary. Runs on main, and on branches
 # whose diff against main touches the stack or this test.
 #
-# The image comes from build:image (needs below), so this job never
-# rebuilds it. Keep the path list below identical to build:image's: a
-# pipeline whose `needs` job is excluded by rules is invalid, so e2e may
-# only run where that job runs too. Everything runs in Docker on the job's
+# The image comes from build:image on main and build:image:branch on
+# branches (needs below), so this job never rebuilds it. Keep the path list
+# below identical to both jobs': exactly one of them runs on any given
+# pipeline, and e2e needs only the one that does (both are optional, since
+# the other is excluded by rules). Everything runs in Docker on the job's
 # dind daemon; the after_script removes the containers, the network and the
 # volumes.
 
@@ -44,14 +45,20 @@
 
 e2e:
   extends: .image_base
-  # Same stage as build:image, which it needs: the repo's stage order is
-  # lint -> test -> build, and `needs` may only point at the current or an
-  # earlier stage, so an e2e job in `test` cannot need a `build`-stage job.
+  # Same stage as build:image and build:image:branch, which it needs: the
+  # repo's stage order is lint -> test -> build, and `needs` may only point
+  # at the current or an earlier stage, so an e2e job in `test` cannot need
+  # a `build`-stage job.
   stage: build
   rules: !reference [.e2e_rules, rules]
-  # The image under test is the one build:image pushed for this ref.
+  # The image under test is the one build:image (main) or build:image:branch
+  # (branches) pushed for this ref; exactly one of them runs, so both are
+  # optional.
   needs:
     - job: build:image
+      optional: true
+    - job: build:image:branch
+      optional: true
   variables:
     IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
     # The browser image, from the layers build:image left there.
