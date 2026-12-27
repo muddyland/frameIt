@@ -423,9 +423,9 @@ hex() { printf %s "$1" | od -An -v -tx1 | tr -d ' \n' | tr a-f A-F; }
 in_range() { # <ssid> <nmcli's SECURITY:WPA-FLAGS:RSN-FLAGS>
     printf '%s:WPA2:(none):pair_ccmp group_ccmp psk\n%s:%s\n' "$(hex Neighbour)" "$(hex "$1")" "$2" >"$T/networks"
 }
-known() { # <ssid> <key-mgmt>
+known() { # <ssid> <key-mgmt> [mode; empty is unset, as with no mode= line]
     printf 'aaaaaaaa-1111-4111-8111-111111111111:802-3-ethernet\n%s:802-11-wireless\n' "$KNOWN" >"$T/profiles"
-    printf '%s\ninfrastructure\n%s\n' "$1" "$2" >"$T/profile"
+    printf '%s\n%s\n%s\n' "$1" "${3-infrastructure}" "$2" >"$T/profile"
 }
 wifi() { # <json>. Sets ANSWER.
     : >"$LOG"
@@ -490,6 +490,12 @@ eq "a wrong passphrase leaves the known profile alone" \
 known "My Net" wpa-psk
 wifi "$NET"
 eq "another network's profile is not used" "$(changes | head -n 1)" "$ADD [wpa-psk]"
+known "My Net: 5G" wpa-psk ""
+wifi "$NET"
+eq "a known profile with no mode is recognised" "$(changes | head -n 1)" "[connection] [clone] [--temporary] [uuid] [$KNOWN] [My Net: 5G]"
+known "My Net: 5G" wpa-psk ap
+wifi "$NET"
+eq "a profile in ap mode is not used" "$(changes | head -n 1)" "$ADD [wpa-psk]"
 : >"$T/profiles"
 
 in_range "My Net: 5G" "WPA3:(none):pair_ccmp group_ccmp sae"
