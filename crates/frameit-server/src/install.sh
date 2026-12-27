@@ -365,7 +365,8 @@ while IFS=: read -r uuid type; do
         "psk wpa-psk" | "psk sae" | "wep-key0 none") ;;
         *) continue ;;
     esac
-    if [[ "${have%$'\n'*}" == "$SSID"$'\n'infrastructure ]]; then
+    # An unset mode means infrastructure, so an empty one counts too.
+    if [[ "${have%$'\n'*}" == "$SSID"$'\n'infrastructure || "${have%$'\n'*}" == "$SSID"$'\n' ]]; then
         KNOWN=$uuid
         break
     fi

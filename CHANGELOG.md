@@ -15,6 +15,7 @@ any more: going back needs that copy.
 
 - Two servers started together on an empty `config` directory use the same `secret.key`. Each could make its own, and admin sessions and frame tokens from the one that was overwritten stopped working at the next restart
 - A new passphrase for a Wi-Fi network the Pi already knows now works on Debian 13 (NetworkManager 1.52), which refused it with `key-mgmt: property is missing`
+- A Wi-Fi profile with no `mode` line is recognised as a known network now, instead of being replaced by a second profile beside it
 - A mistyped Wi-Fi passphrase no longer replaces the one the Pi had for that network
 - The Pi installer no longer takes a Pi offline that uses dhcpcd (Raspberry Pi OS before Bookworm) and is only on Wi-Fi. It stops before it changes anything, and says what to do
 
