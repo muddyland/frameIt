@@ -170,12 +170,16 @@ only_on_wifi() {
 }
 
 # Reads NetworkManager's profile files instead of asking nmcli, which needs a
-# running NetworkManager: here it can be stopped or not installed yet. It
-# ignores a profile that others can read, so this does too.
+# running NetworkManager: here it can be stopped or not installed yet. Only a
+# profile that brings the Pi back online by itself counts. That leaves out what
+# NetworkManager doesn't load (a file that isn't root's or that others can read,
+# a hidden one, an editor's backup ending in ~) and a profile with autoconnect
+# off, which it loads but only connects when somebody asks.
 has_wifi_profile() {
     local found
     found=$(as_root find -L /etc/NetworkManager/system-connections /run/NetworkManager/system-connections \
-        -maxdepth 1 -type f -user root ! -perm /077 \
+        -maxdepth 1 -type f ! -name '.*' ! -name '*~' -user root ! -perm /077 \
+        ! -exec grep -qE '^[[:space:]]*autoconnect[[:space:]]*=[[:space:]]*(false|no|0)[[:space:]]*$' {} \; \
         -exec grep -lE '^[[:space:]]*type[[:space:]]*=[[:space:]]*(wifi|802-11-wireless)[[:space:]]*$' {} + \
         2>/dev/null) || true
     [[ -n "$found" ]]
