@@ -1,21 +1,32 @@
+# Throwaway proof for issue #75, pushed by a Developer account.
+#
+# This file replaces the normal CI on this branch only, so no other jobs run.
+# The single job builds a small scratch image and tries to push it to the
+# protected cache tag $CI_REGISTRY_IMAGE/cache:kiosk-browser. If the
+# protected container tag rule (Maintainer and above for push/delete) is in
+# place, the push is denied and this job fails. No other tag is touched.
 stages:
-  - lint
-  - test
-  - build
+  - proof
 
-# The jobs: ci/rust.yml, ci/web.yml, ci/installer.yml, ci/image.yml, ci/e2e.yml.
-include:
-  - local: 'ci/*.yml'
-
-variables:
-  # Set USE_DHI to "true" to put the runtime on a Docker Hardened Image (no
-  # shell, no package manager) instead of python:3.14-slim. Off by default, so
-  # the public mirror builds on slim. DHI_PYTHON_IMAGE is the repository
-  # without a tag: the build uses its "-dev" variant and ships the plain one.
-  # The default, "dhi/python", resolves through the runner's registry mirror,
-  # which serves Docker Hardened Images under /dhi and handles the
-  # authentication. debian13, not alpine: ffmpeg is copied across with Debian's
-  # glibc libraries. Python itself is only there for yt-dlp.
-  USE_DHI: "false"
-  DHI_PYTHON_IMAGE: "dhi/python"
-  DHI_PYTHON_TAG: "3.14-debian13"
+proof:protected-tag-kiosk-browser:
+  stage: proof
+  tags: [saas-linux-small-amd64]
+  image: docker:29.10.2
+  services:
+    - name: docker:29.10.2-dind
+      alias: docker
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "proof-protected-tag-75"
+  before_script:
+    - until docker info >/dev/null 2>&1; do sleep 1; done
+    - docker version --format 'client {{.Client.Version}} server {{.Server.Version}}'
+    - if [ -n "${CI_REGISTRY:-}" ]; then printf '%s' "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"; fi
+  script:
+    - printf 'issue-75 protected tag proof\n' > proof.txt
+    - |
+      printf '%s\n' 'FROM scratch' 'COPY proof.txt /proof.txt' > scratch.Dockerfile
+    - echo "Attempting push of scratch image to $CI_REGISTRY_IMAGE/cache:kiosk-browser"
+    - docker build --provenance=false --sbom=false -f scratch.Dockerfile -t "$CI_REGISTRY_IMAGE/cache:kiosk-browser" .
+    - docker push "$CI_REGISTRY_IMAGE/cache:kiosk-browser"
