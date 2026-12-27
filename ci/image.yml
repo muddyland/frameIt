@@ -24,6 +24,11 @@
     - until docker info >/dev/null 2>&1; do sleep 1; done
     - docker version --format 'client {{.Client.Version}} server {{.Server.Version}}'
     - docker buildx version
+    # Before the builds, which take layers from the registry (ci/cached_build.sh).
+    - |
+      if [ -n "${CI_REGISTRY:-}" ]; then
+        printf '%s' "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+      fi
 
 # Builds $IMAGE, the same way in both jobs below.
 .image_build:
@@ -44,12 +49,13 @@
         echo "USE_DHI=true: runtime image on $dhi"
         set -- "$@" --build-arg PYTHON_BUILDER_IMAGE="$dhi-dev" --build-arg PYTHON_RUNTIME_IMAGE="$dhi"
       fi
-      # --provenance/--sbom off: Docker 29 would otherwise add attestation
-      # manifests to the index it pushes, and the GitLab registry rejected that
-      # with "blob unknown to registry".
+      # The pydeps stage never comes from the cache: yt-dlp is unpinned, and every
+      # image gets the version that is current when it is built. The install takes
+      # seconds, next to a compile that takes minutes.
+      #
       # More than one platform needs the daemon's containerd image store, the
-      # default since Docker 29.
-      docker buildx build --platform "$PLATFORMS" --provenance=false --sbom=false \
+      # default since Docker 29. So does a cache in the registry.
+      sh ci/cached_build.sh server --platform "$PLATFORMS" --no-cache-filter pydeps \
         "$@" --tag "$IMAGE" .
 
 build:image:
@@ -67,6 +73,7 @@ build:image:
           - .gitlab-ci.yml
           - Dockerfile
           - .dockerignore
+          - ci/cached_build.sh
           - ci/cross_libs.py
           - ci/e2e.yml
           - ci/e2e_checks.py
@@ -85,6 +92,7 @@ build:image:
   variables:
     IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
     PLATFORMS: linux/amd64,linux/arm64
+    LAYER_CACHE: write
     # The throwaway container that runs the ARM binaries under qemu-user.
     QEMU_IMAGE: debian:trixie-slim
   script:
@@ -180,7 +188,7 @@ build:image:
       if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then
         set -- "$@" --build-arg "NPM_CONFIG_REGISTRY=$NPM_CONFIG_REGISTRY"
       fi
-      docker build --quiet "$@" --tag kiosk-browser ci
+      sh ci/cached_build.sh kiosk-browser "$@" --tag kiosk-browser ci
       # Without workers, nothing tries to download the seeded trailer.
       docker run -d --name kiosk --read-only --tmpfs /tmp --cap-drop ALL \
         --security-opt no-new-privileges -e FRAMEIT_DISABLE_WORKERS=true "$IMAGE" >/dev/null
@@ -195,7 +203,6 @@ build:image:
         || { docker logs kiosk; exit 1; }
       docker rm -fv kiosk >/dev/null
 
-    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
     - docker push "$IMAGE"
     - |
       set -eu
@@ -208,9 +215,9 @@ build:image:
 
 # yt-dlp is unpinned because YouTube breaks old versions, so a new one can also
 # break the image. This builds the image with today's yt-dlp (the job's Docker
-# daemon starts empty, so nothing is cached) and caches one real trailer through
-# the server. Nothing is pushed. Needs a pipeline schedule, and a runner that
-# can reach YouTube.
+# daemon starts empty, and without LAYER_CACHE nothing comes from the registry)
+# and caches one real trailer through the server. Nothing is pushed. Needs a
+# pipeline schedule, and a runner that can reach YouTube.
 server:yt-dlp:
   extends: .image_base
   rules:

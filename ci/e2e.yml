@@ -25,6 +25,7 @@
           - .gitlab-ci.yml
           - Dockerfile
           - .dockerignore
+          - ci/cached_build.sh
           - ci/cross_libs.py
           - ci/e2e.yml
           - ci/e2e_checks.py
@@ -53,6 +54,8 @@ e2e:
     - job: build:image
   variables:
     IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
+    # The browser image, from the layers build:image left there.
+    LAYER_CACHE: read
   # The job measures around 5 minutes; the cap only catches a hang.
   timeout: 15m
   script:
@@ -60,7 +63,6 @@ e2e:
     # (mapfile, arrays, [[ ]], pipefail). Everything else it drives runs in
     # containers, so this only equips the job container itself.
     - apk add --no-cache bash
-    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
     - docker pull "$IMAGE"
     - bash ci/e2e_test.sh "$IMAGE"
   after_script:
