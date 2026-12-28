@@ -22,7 +22,7 @@
   # Keep in step with rust-toolchain.toml and Dockerfile: each release
   # adds clippy lints, and a floating tag would turn the pipeline red on a day
   # nothing in the repository changed.
-  image: rust:1.100.1-slim-trixie
+  image: rust:1.101.0-slim-trixie
   tags: [saas-linux-small-amd64]
   variables:
     # Inside the project directory so the registry cache can be saved.

@@ -150,7 +150,7 @@ ok "root pid $HELPER_PID gone within the grace period"
 
 section "agent.update to a rebuilt binary"
 docker run -d --name e2e-rebuild -v e2e-cargo-home:/usr/local/cargo/registry -w /src \
-    rust:1.100.1-slim-trixie sleep 3600 >/dev/null
+    rust:1.101.0-slim-trixie sleep 3600 >/dev/null
 if [[ -n "${CARGO_SPARSE_MIRROR:-}" ]]; then
     docker exec e2e-rebuild sh -c \
         'mkdir -p /usr/local/cargo && printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"%s\"\n" "$1" > /usr/local/cargo/config.toml' _ "$CARGO_SPARSE_MIRROR"

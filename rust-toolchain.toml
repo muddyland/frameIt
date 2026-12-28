@@ -1,6 +1,6 @@
-# The exact compiler CI and Dockerfile use (RUST_IMAGE rust:1.100.1-slim-trixie).
+# The exact compiler CI and Dockerfile use (RUST_IMAGE rust:1.101.0-slim-trixie).
 # Pinned because every release adds clippy lints: a floating toolchain would
 # turn the pipeline red on a day nothing in the repository changed.
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 profile = "minimal"
