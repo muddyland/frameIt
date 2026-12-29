@@ -150,22 +150,35 @@ ok "root pid $HELPER_PID gone within the grace period"
 
 section "agent.update to a rebuilt binary"
 docker run -d --name e2e-rebuild -v e2e-cargo-home:/usr/local/cargo/registry -w /src \
-    rust:1.100.1-slim-trixie sleep 3600 >/dev/null
+    rust:1.101.0-slim-trixie sleep 3600 >/dev/null
 if [[ -n "${CARGO_SPARSE_MIRROR:-}" ]]; then
     docker exec e2e-rebuild sh -c \
         'mkdir -p /usr/local/cargo && printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"%s\"\n" "$1" > /usr/local/cargo/config.toml' _ "$CARGO_SPARSE_MIRROR"
 fi
+# The shipped agent is a musl build (Dockerfile, CROSS_TARGETS), so the
+# update is one too: a glibc binary rebuilt here can fail to start on the
+# Pi with "No such file or directory" when its dynamic loader is missing.
+# musl-tools gives cargo the x86_64-linux-musl linker and C compiler.
+docker exec e2e-rebuild sh -c \
+    'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends musl-tools >/dev/null && rm -rf /var/lib/apt/lists/*'
+docker exec e2e-rebuild rustup target add x86_64-unknown-linux-musl
 tar -czf - -C "$REPO" Cargo.toml Cargo.lock rust-toolchain.toml crates |
     docker exec -i e2e-rebuild tar -xzf - -C /src
 # Stripped: the server publishes what it is handed over the releases API and
 # refuses anything over 32 MiB; a debug agent with debug info is 100+.
 docker exec -e FRAMEIT_AGENT_GIT_SHA=e2e-update -e CARGO_PROFILE_DEV_DEBUG=0 \
     -e CARGO_TERM_COLOR=never e2e-rebuild \
-    sh -c 'cargo build --locked -p frameit-agent && strip /src/target/debug/frameit-agent'
-NEW=$(docker exec e2e-rebuild /src/target/debug/frameit-agent version)
+    sh -c 'cargo build --locked --target x86_64-unknown-linux-musl -p frameit-agent && strip /src/target/x86_64-unknown-linux-musl/debug/frameit-agent'
+# Static, like the shipped agent: no dynamic loader string may survive the
+# build (the Pi has no readelf to inspect the ELF directly).
+if docker exec e2e-rebuild grep -a -q 'ld-linux\|ld-musl' /src/target/x86_64-unknown-linux-musl/debug/frameit-agent; then
+    echo "the rebuilt agent is dynamically linked" >&2
+    exit 1
+fi
+NEW=$(docker exec e2e-rebuild /src/target/x86_64-unknown-linux-musl/debug/frameit-agent version)
 [[ "$NEW" == *+e2e-update ]] || { echo "the rebuilt agent prints $NEW" >&2; exit 1; }
 NEWDIR=$(mktemp -d)
-docker cp e2e-rebuild:/src/target/debug/frameit-agent "$NEWDIR/frameit-agent-linux-amd64"
+docker cp e2e-rebuild:/src/target/x86_64-unknown-linux-musl/debug/frameit-agent "$NEWDIR/frameit-agent-linux-amd64"
 SIZE=$(stat -c%s "$NEWDIR/frameit-agent-linux-amd64")
 ((SIZE < 32 * 1024 * 1024)) || { echo "the rebuilt agent is $SIZE bytes, over the 32 MiB limit" >&2; exit 1; }
 printf '%s\n' "$NEW" >"$NEWDIR/VERSION"
@@ -183,6 +196,13 @@ docker exec "$PI" pgrep -f 'frameit-agent run' >/dev/null
 check agent-update "$FRAME"
 wait_for "the agent to exit for its restart" 30 \
     sh -c "! docker exec '$PI' pgrep -f 'frameit-agent run' >/dev/null"
+# The update renamed over the installed path: prove the replacement is
+# there, executable, and runs on the Pi itself (a missing ELF interpreter
+# fails here, not silently at relaunch). The reconnect and version checks
+# below stay as the end-to-end proof.
+docker exec "$PI" test -x /opt/frameit-agent/frameit-agent
+[[ $(docker exec "$PI" /opt/frameit-agent/frameit-agent version) == "$NEW" ]] \
+    || { echo "the installed agent does not print $NEW" >&2; exit 1; }
 docker exec -d "$PI" sh -c \
     'runuser -u pi -- /opt/frameit-agent/frameit-agent run >>/tmp/agent.log 2>&1'
 wait_for "the reconnected agent" 60 check updated "$FRAME"

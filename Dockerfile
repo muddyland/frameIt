@@ -18,7 +18,7 @@
 # layers, or gets them from a registry as in ci/cached_build.sh, reuses those.
 
 # Keep RUST_IMAGE in step with rust-toolchain.toml and ci/rust.yml.
-ARG RUST_IMAGE=rust:1.100.1-slim-trixie
+ARG RUST_IMAGE=rust:1.101.0-slim-trixie
 ARG NODE_IMAGE=node:24-alpine
 # Python is in the runtime image only for yt-dlp; no FrameIT code is Python.
 # CI's USE_DHI swaps both for the Docker Hardened Images pair
